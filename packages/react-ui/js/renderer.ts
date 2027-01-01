@@ -633,6 +633,9 @@ const HostConfig: HostConfigType<
 
                         const ww = (width * ctx.comp.scaling[0]) / s;
                         t.wrapWidth = ww;
+                        /* Yoga may measure at widths it doesn't use without reporting a
+                         * new layout; let the layout pass restore the final wrap width. */
+                        w.dirty = true;
                         const bb = t.getBoundingBox();
                         const bbWidth = ((bb[2] - bb[0]) * s) / ctx.comp.scaling[0];
                         let bbHeight = ((bb[3] - bb[1]) * s) / ctx.comp.scaling[1];
@@ -1400,9 +1403,6 @@ export abstract class ReactUiBase extends Component implements ReactComp {
 
         const inside = !(x > l + w || x < l || y > t + h || y < t);
         let target = null;
-        if (inside) {
-            node.hovering![this.curGen] = true;
-        }
         if (inside || visitOutside) {
             if (callback(node, inside)) target = node;
         }
@@ -1425,7 +1425,9 @@ export abstract class ReactUiBase extends Component implements ReactComp {
     ): NodeWrapper | null {
         const root = this.ctx?.root;
         if (!root) return null;
+        const press = eventName === 'onDown';
         const release = eventName === 'onUp';
+        const move = eventName === 'onMove';
         const target = this.forEachElementUnderneath(
             root,
             x,
@@ -1433,14 +1435,25 @@ export abstract class ReactUiBase extends Component implements ReactComp {
             (w, inside) => {
                 if (this.ctx?.root !== root) return false;
                 if (release && !inside && !w.pressedBy.has(source)) return false;
-                const event = w?.props[eventName];
+                /* Only moves change hover; updateHoverState() reports it afterwards. A press
+                 * that marked nodes as hovered would cause an onUnhover without onHover. */
+                if (move) {
+                    w.hovering[this.curGen] = true;
+                }
+                /* Nodes that only handle onUp also need to hear about a cancelled press. */
+                const pressed = press && w.props.onUp !== undefined;
+                if (pressed || (press && w.props.onDown !== undefined)) {
+                    w.pressedBy.add(source);
+                }
+                if (release) {
+                    w.pressedBy.delete(source);
+                }
+                const event = w.props[eventName];
                 if (event !== undefined) {
-                    if (eventName === 'onDown') w.pressedBy.add(source);
-                    if (release) w.pressedBy.delete(source);
                     event({x, y, e});
                     return true;
                 }
-                return false;
+                return pressed;
             },
             release
         );
@@ -1555,9 +1568,13 @@ export abstract class ReactUiBase extends Component implements ReactComp {
         return this.onUp(this._screenPointerEvent(e));
     }
 
-    onPointerCancel(e: PointerEvent): NodeWrapper | null {
-        if (!e.isPrimary) return null;
-        return this.onUp(this._screenPointerEvent(e));
+    /**
+     * 'pointercancel' event listener. The event's position is meaningless (often 0, 0), so
+     * release what is pressed instead of hit-testing it.
+     */
+    onPointerCancel(e: PointerEvent): void {
+        if (!e.isPrimary) return;
+        this.onLeave(this._screenPointerEvent(e));
     }
 
     renderCallback() {

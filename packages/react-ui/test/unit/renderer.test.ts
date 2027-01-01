@@ -507,6 +507,52 @@ describe('Layout pass', () => {
             }
         });
 
+        it('restores the wrap width after measuring text whose layout is unchanged', async () => {
+            const renderer = await initializeRenderer();
+            const {host} = createTextHost();
+            const tree = (marginLeft?: number) =>
+                createElement(
+                    'container',
+                    {},
+                    createElement(
+                        'container',
+                        {marginLeft},
+                        createElement(
+                            'container',
+                            {position: PositionType.Absolute},
+                            createElement('text3d', {
+                                text: 'Hello',
+                                textWrap: 'soft',
+                                width: '33%',
+                            })
+                        )
+                    )
+                );
+            const updateLayout = () => ReactUiBase.prototype.updateLayout.call(host.owner);
+            try {
+                renderer.render(tree(), host.owner);
+                Object.assign(host.owner, {
+                    ctx: host.context,
+                    space: UISpace.Screen,
+                    width: 200,
+                    height: 200,
+                    viewportChanged: false,
+                });
+                updateLayout();
+                const text = host.context.root!.children[0].children[0].children[0];
+                const component = text.object.getComponent(TextComponent);
+                const wrapWidth = component.wrapWidth;
+                expect(wrapWidth).toBeGreaterThan(0);
+
+                /* Yoga measures the text at other widths here, but keeps its layout. */
+                renderer.render(tree(3), host.owner);
+                updateLayout();
+                expect(component.wrapWidth).toBe(wrapWidth);
+            } finally {
+                renderer.unmountRoot();
+            }
+        });
+
         it('recreates a destroyed text object before Yoga measures it', async () => {
             const renderer = await initializeRenderer();
             const {host, measure} = createTextHost();
@@ -707,6 +753,150 @@ describe('Screen input', () => {
         }
     });
 
+    it('releases only pressed nodes and clears hover when the pointer is cancelled', async () => {
+        const host = createRenderHost();
+        const canvas = document.createElement('canvas');
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(
+            new DOMRect(0, 0, 200, 100)
+        );
+        const engine = mock<WonderlandEngine>({canvas, onResize: new Emitter()});
+        const ui = new ScreenUI(mock<Prefab>({engine}));
+        ui.space = UISpace.Screen;
+        const renderer = await initializeRenderer();
+        ui.init();
+        const a = {onDown: vi.fn(), onUp: vi.fn(), onHover: vi.fn(), onUnhover: vi.fn()};
+        const b = {onDown: vi.fn(), onUp: vi.fn(), onHover: vi.fn(), onUnhover: vi.fn()};
+        const dispatch = (type: string, clientX: number, isPrimary = true) =>
+            canvas.dispatchEvent(
+                new PointerEvent(type, {clientX, clientY: 0, isPrimary, pointerId: 1})
+            );
+        try {
+            renderer.render(
+                createElement(
+                    'container',
+                    {width: 200, height: 100, flexDirection: FlexDirection.Row},
+                    createElement('container', {width: 100, height: 100, ...a}),
+                    createElement('container', {width: 100, height: 100, ...b})
+                ),
+                host.owner
+            );
+            host.context.root!.node.calculateLayout(200, 100);
+            ui.setContext(host.context);
+            ui.onActivate();
+
+            dispatch('pointermove', 150);
+            dispatch('pointerdown', 150);
+            dispatch('pointercancel', 0, false);
+            expect(b.onUp).not.toHaveBeenCalled();
+
+            /* Browsers report cancelled pointers at 0, 0, which is on top of `a`. */
+            dispatch('pointercancel', 0);
+            expect(b.onUp).toHaveBeenCalledOnce();
+            expect(b.onUnhover).toHaveBeenCalledOnce();
+            expect(a.onUp).not.toHaveBeenCalled();
+
+            dispatch('pointermove', 10);
+            expect(a.onHover).toHaveBeenCalledOnce();
+        } finally {
+            ui.onDeactivate();
+            renderer.unmountRoot();
+        }
+    });
+
+    it('releases pressed nodes that only handle onUp when the pointer is cancelled', async () => {
+        const host = createRenderHost();
+        const canvas = document.createElement('canvas');
+        vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(
+            new DOMRect(0, 0, 200, 100)
+        );
+        const capture = vi.fn();
+        canvas.setPointerCapture = capture;
+        const engine = mock<WonderlandEngine>({canvas, onResize: new Emitter()});
+        const ui = new ScreenUI(mock<Prefab>({engine}));
+        ui.space = UISpace.Screen;
+        const renderer = await initializeRenderer();
+        ui.init();
+        const endDrag = vi.fn();
+        const dispatch = (type: string, clientX: number) =>
+            canvas.dispatchEvent(
+                new PointerEvent(type, {
+                    clientX,
+                    clientY: 10,
+                    isPrimary: true,
+                    pointerId: 1,
+                })
+            );
+        try {
+            renderer.render(
+                createElement(
+                    'container',
+                    {width: 200, height: 100},
+                    createElement('container', {width: 100, height: 100, onUp: endDrag})
+                ),
+                host.owner
+            );
+            host.context.root!.node.calculateLayout(200, 100);
+            ui.setContext(host.context);
+            ui.onActivate();
+
+            dispatch('pointerdown', 50);
+            /* Without capture, a release outside the canvas would be missed. */
+            expect(capture).toHaveBeenCalledWith(1);
+            dispatch('pointercancel', 150);
+            expect(endDrag).toHaveBeenCalledOnce();
+
+            dispatch('pointercancel', 50);
+            expect(endDrag).toHaveBeenCalledOnce();
+
+            dispatch('pointerdown', 50);
+            dispatch('pointerup', 50);
+            expect(endDrag).toHaveBeenCalledTimes(2);
+            dispatch('pointerup', 150);
+            expect(endDrag).toHaveBeenCalledTimes(2);
+        } finally {
+            ui.onDeactivate();
+            renderer.unmountRoot();
+        }
+    });
+
+    it('pairs onUnhover with onHover when a press arrives before any move', async () => {
+        const host = createRenderHost();
+        const ui = new ScreenUI(mock<Prefab>());
+        const renderer = await initializeRenderer();
+        const onHover = vi.fn();
+        const onUnhover = vi.fn();
+        const e = new PointerEvent('pointerdown');
+        try {
+            renderer.render(
+                createElement('container', {
+                    width: 100,
+                    height: 100,
+                    onDown: vi.fn(),
+                    onHover,
+                    onUnhover,
+                }),
+                host.owner
+            );
+            host.context.root!.node.calculateLayout(100, 100);
+            ui.setContext(host.context);
+
+            /* A touch the browser takes over before it moves. */
+            ui.onDown({x: 10, y: 10, e});
+            ui.onLeave({x: 0, y: 0, e});
+            expect(onHover).not.toHaveBeenCalled();
+            expect(onUnhover).not.toHaveBeenCalled();
+
+            /* A touch that moves after pressing. */
+            ui.onDown({x: 10, y: 10, e});
+            ui.onMove({x: 20, y: 10, e});
+            expect(onHover).toHaveBeenCalledOnce();
+            ui.onLeave({x: 0, y: 0, e});
+            expect(onUnhover).toHaveBeenCalledOnce();
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
     it('captures the pointer when a screen-space press hits a node', async () => {
         const host = createRenderHost();
         const canvas = document.createElement('canvas');
@@ -765,6 +955,7 @@ describe('Screen input', () => {
             const onMove = vi.spyOn(ui, 'onMove');
             const onDown = vi.spyOn(ui, 'onDown');
             const onUp = vi.spyOn(ui, 'onUp');
+            const onLeave = vi.spyOn(ui, 'onLeave');
             const dispatch = (type: string, isPrimary = true) => {
                 const event = new PointerEvent(type, {
                     clientX: 115,
@@ -781,14 +972,14 @@ describe('Screen input', () => {
                 ['pointermove', onMove],
                 ['pointerdown', onDown],
                 ['pointerup', onUp],
+                ['pointercancel', onLeave],
             ] as const) {
                 const event = dispatch(type);
                 expect(handler).toHaveBeenCalledWith({x: 15 * dpr, y: 10 * dpr, e: event});
             }
             dispatch('pointerdown', false);
             expect(onDown).toHaveBeenCalledOnce();
-            dispatch('pointercancel');
-            expect(onUp).toHaveBeenCalledTimes(2);
+            expect(onUp).toHaveBeenCalledOnce();
 
             ui.onDeactivate();
             expect(removeListener).toHaveBeenCalledWith('click', ui.callbacks.click, {

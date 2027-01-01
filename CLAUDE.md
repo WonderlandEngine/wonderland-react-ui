@@ -136,8 +136,9 @@ Nearly all logic is in `packages/react-ui/js/renderer.ts`:
   when props change (create/commit) and, before `calculateLayout`, for nodes whose object is
   missing or destroyed (text is measured through its object); it creates a missing object
   eagerly and otherwise leaves scene changes to this pass. Text nodes use a Yoga measure function backed by
-  `TextComponent.getBoundingBox()`; it only returns the size (writing it into the node's
-  style would dirty the tree on every pass), and `applyToYogaNode` calls `markDirty()` when
+  `TextComponent.getBoundingBox()`; it returns the size (writing it into the node's
+  style would dirty the tree on every pass) and marks the wrapper `dirty`, so the pass restores
+  the `wrapWidth` that measuring changed, and `applyToYogaNode` calls `markDirty()` when
   text, font size, wrapping or material change.
 
 Intrinsic host tags: `container`, `mesh`, `roundedRectangle`, `nineSlice`, `text3d` (not

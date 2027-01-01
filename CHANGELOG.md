@@ -22,10 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Synchronize text properties on updates, invalidate measurements when font or wrapping inputs change, and keep rounded panel outlines aligned with fill geometry.
 - Ignore stale image loads after source changes or unmount, report texture load failures, and keep zero-progress fills hidden without a forced minimum width.
 - Release pressed buttons when a pointer exits the button or canvas or is cancelled (per XR controller in world space), preserve keyed child moves, and report unsupported multiple root host elements clearly.
-- Release pressed buttons and clear hover state when a world-space cursor leaves the UI, since the cursor no longer reports the release there.
+- Release pressed buttons and clear hover state when a world-space cursor leaves the UI, since the cursor no longer reports the release there, and when a screen-space pointer is cancelled. This includes elements that only handle `onUp`.
+- Report `onHover` for a touch that presses before it moves, and no longer report `onUnhover` without a preceding `onHover`.
 
 ### Change
 
+- Combine the two demo projects (`examples/example_worldspace` and `examples/example_screenspace`) into one folder, `examples/demo`, with shared assets and code. It now holds five projects: the world-space and screen-space demos, an orthographic version of each, and a world-space demo with PhysX.
 - Update only the scene objects whose props or layout changed in a layout pass, instead of repositioning every node and regenerating its mesh on each update.
 - Measure unchanged text only once instead of on every layout pass. Text nodes no longer keep their measured size as their width and height style.
 - Catch 2 possible NaN values coming from getComputedWidth and getComputedHeight. Because of this, the scale becomes NaN initially. Any code that depends on that might break.

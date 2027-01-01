@@ -26,6 +26,7 @@ the renderer turns the results into `Object3D`s with mesh and text components.
 From the repo root:
 
 - `npm run bootstrap`, `npm run build` — install and build the library.
+- `npm run test:types` — JSX type tests for the host elements.
 - `npm run test:unit` — Vitest unit tests (`packages/react-ui/test/unit/**/*.test.ts`).
 - `npm run build:examples` — package the demo projects (needs a signed-in Wonderland Editor and
   `npm --prefix examples/demo ci` first).
@@ -34,8 +35,9 @@ From the repo root:
 ## Conventions
 
 - Follow the [Wonderland Engine guidelines](wonderland-instructions.md).
-- Host tags are `container`, `mesh`, `roundedRectangle`, `nineSlice`, `text3d`; create them with
-  `React.createElement('tag', ...)` (JSX for host tags does not type-check).
+- Host tags are `container`, `mesh`, `roundedRectangle`, `nineSlice`, `text3d`. `HostElements` in
+  `renderer-types.ts` types them for JSX (checked by `npm run test:types`); the library's own
+  components emit them with `React.createElement('tag', ...)`.
 - `render()` in a `ReactUiBase` subclass must wrap its tree in
   `<MaterialContext.Provider value={this}>`.
 - Source imports use explicit `.js` extensions (NodeNext).
