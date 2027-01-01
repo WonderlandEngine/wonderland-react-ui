@@ -1,15 +1,10 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import React, {createElement} from 'react';
 import {
-    MeshAttribute,
     TextComponent,
     type Material,
-    type Mesh,
-    type Object3D,
     type Prefab,
-    type Scene,
     type Texture,
-    type WonderlandEngine,
 } from '@wonderlandengine/api';
 import {mock} from 'vitest-mock-extended';
 import {
@@ -25,80 +20,7 @@ import {ReactComp, ReactUiBase, initializeRenderer} from '../../js/renderer.js';
 import {buildRoundedRectangleMeshProps} from '../../js/helpers/mesh-helpers.js';
 import {Display} from 'yoga-layout/load';
 import {resetWarnings} from '../../js/components/warn.js';
-
-function createSceneObject() {
-    const components = new Map<unknown, any[]>();
-    const children: any[] = [];
-    let parent: any = null;
-    const object: any = {
-        isDestroyed: false,
-        children,
-        resetPositionRotation: vi.fn(),
-        resetScaling: vi.fn(),
-        setPositionLocal: vi.fn(),
-        setScalingLocal: vi.fn(),
-        destroy: vi.fn(),
-        findByNameDirect: vi.fn((name: string) =>
-            children.filter((child) => child.name === name)
-        ),
-        getComponent: vi.fn((type: unknown, index = 0) => components.get(type)?.[index]),
-        addComponent: vi.fn((type: unknown, options: Record<string, any> = {}) => {
-            const values = components.get(type) ?? [];
-            const component =
-                type === TextComponent
-                    ? {
-                          ...options,
-                          getBoundingBox: vi.fn(() => new Float32Array(4)),
-                          getBoundingBoxForText: vi.fn(() => new Float32Array(4)),
-                      }
-                    : {mesh: null, material: null, active: true};
-            values.push(component);
-            components.set(type, values);
-            return component;
-        }),
-    };
-    Object.defineProperty(object, 'parent', {
-        get: () => parent,
-        set: (value) => {
-            if (parent) {
-                const index = parent.children.indexOf(object);
-                if (index >= 0) parent.children.splice(index, 1);
-            }
-            parent = value;
-            if (parent && !parent.children.includes(object)) parent.children.push(object);
-        },
-    });
-    return object as Object3D;
-}
-
-function createOwner() {
-    const owner = mock<ReactComp>();
-    const engine = mock<WonderlandEngine>();
-    const scene = mock<Scene>();
-    scene.addObject = vi.fn((parent?: Object3D) => {
-        const object = createSceneObject();
-        if (parent) object.parent = parent;
-        return object;
-    });
-    engine.scene = scene;
-    engine.meshes.create = vi.fn(({vertexCount}: {vertexCount: number}) => {
-        const positions = {set: vi.fn(), get: vi.fn()};
-        return {
-            vertexCount,
-            attribute: vi.fn((attribute: MeshAttribute) =>
-                attribute === MeshAttribute.Position ? positions : undefined
-            ),
-            update: vi.fn(),
-        } as unknown as Mesh;
-    });
-    owner.engine = engine;
-    owner.object = createSceneObject();
-    owner.scaling = [1, 1];
-    owner.needsUpdate = false;
-    owner.renderCallback = vi.fn();
-    owner.setContext = vi.fn();
-    return owner;
-}
+import {createOwner} from './scene-mock.js';
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -442,5 +364,185 @@ describe('Component regressions', () => {
     it('clamps rounded corners to half the available width and height', () => {
         const props = buildRoundedRectangleMeshProps({rounding: 30}, 20, 10, [1, 1]);
         expect(props.rounding).toBe(5);
+    });
+});
+
+describe('Cloned materials', () => {
+    const white = () => new Float32Array([1, 1, 1, 1]);
+
+    /** Like the engine's materials, whose class lists the parameters. */
+    class FakeMaterial {
+        static Parameters = new Set(['color', 'effectColor', 'flatTexture']);
+        color = white();
+        effectColor = white();
+        flatTexture: unknown = null;
+        engine = {textures: {load: vi.fn()}};
+        getColor = () => this.color.slice();
+        setColor = vi.fn((color: Float32Array) => (this.color = color.slice()));
+        getEffectColor = () => this.effectColor.slice();
+        setEffectColor = (color: Float32Array) => (this.effectColor = color.slice());
+        getFlatTexture = () => this.flatTexture;
+        setFlatTexture = (texture: unknown) => (this.flatTexture = texture);
+        getFont = () => null;
+        clone = vi.fn(() => {
+            const clone = new FakeMaterial();
+            clone.engine = this.engine;
+            return clone;
+        });
+    }
+
+    async function setup() {
+        const renderer = await initializeRenderer();
+        const owner = createOwner();
+        const materials = {
+            panelMaterial: new FakeMaterial(),
+            panelMaterialTextured: new FakeMaterial(),
+            textMaterial: new FakeMaterial(),
+        };
+        const value = materials as unknown as Record<keyof typeof materials, Material>;
+        return {
+            ...materials,
+            renderer,
+            render: (...children: React.ReactNode[]) =>
+                renderer.render(
+                    createElement(
+                        MaterialContext.Provider,
+                        {value},
+                        createElement('container', null, ...children)
+                    ),
+                    owner
+                ),
+            /** Props of the host element at the given index. */
+            props: (index = 0) =>
+                owner.setContext.mock.calls[0][0].root!.children[index].props,
+            clones: () =>
+                Object.values(materials).map(({clone}) => clone.mock.calls.length),
+        };
+    }
+
+    it('are reused when components are mounted again', async () => {
+        const {renderer, render, clones} = await setup();
+        try {
+            const mount = () =>
+                render(
+                    createElement(Panel, {key: 1, borderSize: 1}),
+                    createElement(Panel9Slice, {key: 2}),
+                    createElement(Image, {key: 3, src: {} as Texture, borderSize: 1}),
+                    createElement(Text, {key: 4, text: 'Label'})
+                );
+            mount();
+            expect(clones()).toEqual([3, 2, 1]);
+            for (let i = 0; i < 3; i++) {
+                render();
+                mount();
+            }
+            expect(clones()).toEqual([3, 2, 1]);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('are only made for what a component draws itself', async () => {
+        const {renderer, render, clones, props} = await setup();
+        const own = new FakeMaterial() as unknown as Material;
+        try {
+            render(
+                createElement(Panel, {
+                    key: 1,
+                    material: own,
+                    borderMaterial: own,
+                    borderSize: 1,
+                }),
+                createElement(Panel9Slice, {key: 2, material: own}),
+                createElement(Image, {key: 3, material: own, src: {} as Texture}),
+                createElement(Text, {key: 4, material: own, text: 'Label'})
+            );
+            expect(clones()).toEqual([0, 0, 0]);
+
+            render(createElement(Panel, {key: 5}));
+            expect(clones()).toEqual([1, 0, 0]);
+            expect(props().borderMaterial).toBeNull();
+            /* E.g. a button that gets a border while it is hovered */
+            for (let i = 0; i < 3; i++) {
+                render(createElement(Panel, {key: 5, borderSize: 1}));
+                expect(props().borderMaterial).not.toBe(props().material);
+                expect(props().borderMaterial).toBeTruthy();
+                render(createElement(Panel, {key: 5}));
+            }
+            expect(clones()).toEqual([2, 0, 0]);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it("never come from the caller's materials", async () => {
+        const {renderer, render, props} = await setup();
+        const own = new FakeMaterial();
+        const material = own as unknown as Material;
+        const texture = {} as Texture;
+        try {
+            render(
+                createElement(Text, {key: 1, material, color: '#ff0000', text: 'Own'}),
+                createElement(Image, {key: 2, material, src: texture})
+            );
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            render(
+                createElement(Text, {key: 3, text: 'Cloned'}),
+                createElement(Image, {key: 4, src: texture})
+            );
+            expect(props(0).material).not.toBe(own);
+            expect(props(1).material).not.toBe(own);
+            expect(Array.from(own.color)).toEqual([1, 0, 0, 1]);
+            expect(own.flatTexture).toBe(texture);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('do not keep the colors or texture of the previous component', async () => {
+        const {renderer, render, props} = await setup();
+        try {
+            render(
+                createElement(Text, {
+                    key: 1,
+                    text: 'Red',
+                    color: '#ff0000',
+                    textEffectColor: '#00ff00',
+                }),
+                createElement(Panel9Slice, {key: 2, texture: {} as Texture})
+            );
+            const used = [props(0).material, props(1).material];
+            render();
+            render(
+                createElement(Text, {key: 3, text: 'Plain'}),
+                createElement(Panel9Slice, {key: 4})
+            );
+            expect([props(0).material, props(1).material]).toEqual(used);
+            expect(props(0).material).toBe(used[0]);
+            expect(props(1).material).toBe(used[1]);
+            expect(used[0].color).toEqual(white());
+            expect(used[0].effectColor).toEqual(white());
+            expect(used[1].flatTexture).toBeNull();
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('do not get the texture of an unmounted Image that was still loading', async () => {
+        const {renderer, render, props, panelMaterialTextured} = await setup();
+        const request = deferred<Texture>();
+        panelMaterialTextured.engine.textures.load.mockReturnValue(request.promise);
+        try {
+            render(createElement(Image, {key: 1, src: '/slow.png'}));
+            const {material} = props();
+            render();
+            render(createElement(Panel9Slice, {key: 2}));
+            expect(props().material).toBe(material);
+            request.resolve({} as Texture);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(material.flatTexture).toBeNull();
+        } finally {
+            renderer.unmountRoot();
+        }
     });
 });

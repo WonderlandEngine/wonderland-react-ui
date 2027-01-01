@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release pressed buttons when a pointer exits the button or canvas or is cancelled (per XR controller in world space), preserve keyed child moves, and report unsupported multiple root host elements clearly.
 - Release pressed buttons and clear hover state when a world-space cursor leaves the UI, since the cursor no longer reports the release there, and when a screen-space pointer is cancelled. This includes elements that only handle `onUp`.
 - Report `onHover` for a touch that presses before it moves, and no longer report `onUnhover` without a preceding `onHover`.
+- Free the generated meshes of panels, images and 9-slices when they are unmounted, lose their border or change `resolution`. Equal ones now share a mesh, so don't modify the mesh of a UI object directly.
+- Reuse the cloned materials of unmounted components, because Wonderland Engine can't destroy materials, so that repeatedly opening and closing a UI no longer uses more memory. Components no longer clone a material that they don't use: `Panel` clones one for its border only if it has a `borderSize` or `borderColor`, and none if the material is passed as a prop.
 
 ### Change
 

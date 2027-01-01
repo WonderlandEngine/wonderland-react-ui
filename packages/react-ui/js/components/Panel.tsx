@@ -1,7 +1,8 @@
 import {Material, Object3D} from '@wonderlandengine/api';
-import React, {forwardRef, useContext, useMemo} from 'react';
+import React, {forwardRef, useContext} from 'react';
 import {parseColor} from '../utils.js';
 import {MaterialContext, FlatMaterial} from './component-types.js';
+import {useMaterialClone} from './use-material-clone.js';
 import {warnMissingMaterial} from './warn.js';
 import {YogaNodeProps, Color} from '../renderer-types.js';
 
@@ -50,12 +51,16 @@ export interface PanelProps extends YogaNodeProps {
 export const Panel = forwardRef<Object3D, React.PropsWithChildren<PanelProps>>(
     (props, ref) => {
         const context = useContext(MaterialContext);
-        const mat = useMemo(() => context.panelMaterial?.clone(), []);
+        const mat = useMaterialClone(context.panelMaterial, !props.material);
         mat &&
             (mat as unknown as FlatMaterial).setColor(
                 parseColor(props.backgroundColor ?? 'fff', tempColor)
             );
-        const bmat = useMemo(() => context.panelMaterial?.clone(), []);
+        const needsBorder = Boolean(props.borderSize) || props.borderColor !== undefined;
+        const bmat = useMaterialClone(
+            context.panelMaterial,
+            needsBorder && !props.borderMaterial
+        );
         bmat &&
             (bmat as unknown as FlatMaterial).setColor(
                 parseColor(props.borderColor ?? 'fff', tempColor)

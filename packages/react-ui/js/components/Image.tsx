@@ -1,7 +1,8 @@
 import {Object3D, Texture} from '@wonderlandengine/api';
-import React, {forwardRef, useContext, useLayoutEffect, useMemo} from 'react';
+import React, {forwardRef, useContext, useLayoutEffect} from 'react';
 import {MaterialContext, FlatMaterial} from './component-types.js';
 import {Panel, PanelProps} from './Panel.js';
+import {useMaterialClone} from './use-material-clone.js';
 
 /**
  * An Image component that renders a textured panel with an image source.
@@ -30,10 +31,7 @@ export const Image = forwardRef<
     React.PropsWithChildren<{src: string | Texture} & PanelProps>
 >((props, ref) => {
     const context = useContext(MaterialContext);
-    const clonedMaterial = useMemo(
-        () => context.panelMaterialTextured?.clone(),
-        [context.panelMaterialTextured]
-    );
+    const clonedMaterial = useMaterialClone(context.panelMaterialTextured, !props.material);
     const mat = props.material ?? clonedMaterial;
 
     useLayoutEffect(() => {

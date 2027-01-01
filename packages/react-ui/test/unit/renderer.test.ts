@@ -1,5 +1,5 @@
 import {describe, it, expect, beforeEach, vi} from 'vitest';
-import {createElement, Fragment, useState} from 'react';
+import {createElement, Fragment, useState, type ReactNode} from 'react';
 import {
     applyLayoutToSceneGraph,
     applyToYogaNode,
@@ -11,6 +11,7 @@ import {
     ReactUiBase,
     UISpace,
 } from '../../js/renderer.js';
+import {MeshCache} from '../../js/helpers/mesh-cache.js';
 import {mock} from 'vitest-mock-extended';
 import {
     Align,
@@ -36,6 +37,7 @@ import {
     TextWrapMode,
     WonderlandEngine,
 } from '@wonderlandengine/api';
+import {createOwner} from './scene-mock.js';
 
 function createRenderHost() {
     const owner = mock<ReactComp>();
@@ -252,6 +254,7 @@ describe('React reconciliation', () => {
                     attribute === MeshAttribute.Position ? positions : undefined
                 ),
                 update: vi.fn(),
+                destroy: vi.fn(),
             } as unknown as Mesh;
             meshResources.push({mesh, positions});
             return mesh;
@@ -275,6 +278,7 @@ describe('React reconciliation', () => {
         wrapper.parent = null;
         wrapper.children = [];
         wrapper.dirty = true;
+        wrapper.meshes = {};
         wrapper.props = {
             borderSize: 2,
             rounding: 12,
@@ -283,6 +287,7 @@ describe('React reconciliation', () => {
             borderMaterial: mock(),
         };
         const context = mock<Context>();
+        context.meshes = new MeshCache();
         context.comp = mock<ReactComp>();
         context.comp.object = mock<Object3D>();
         context.comp.engine = engine;
@@ -614,6 +619,204 @@ describe('Layout pass', () => {
         } finally {
             renderer.unmountRoot();
         }
+    });
+});
+
+describe('Generated meshes', () => {
+    type MockMesh = Mesh & {destroy: ReturnType<typeof vi.fn>; update: typeof vi.fn};
+
+    async function setup() {
+        const renderer = await initializeRenderer();
+        const owner = createOwner();
+        const create = owner.engine.meshes.create as ReturnType<typeof vi.fn>;
+        const context = () => owner.setContext.mock.calls[0][0] as Context;
+        const layout = () => {
+            const {root} = context();
+            root?.node.calculateLayout(500, 500);
+            if (root) applyLayoutToSceneGraph(root, context());
+        };
+        return {
+            renderer,
+            owner,
+            layout,
+            /** Mount the given children of a container and lay them out. */
+            render(...children: ReactNode[]) {
+                renderer.render(createElement('container', null, ...children), owner);
+                layout();
+            },
+            node: (index = 0) => context().root!.children[index],
+            /** The mesh components of a node: its fill and its border. */
+            components(index = 0) {
+                const child = context().root!.children[index].object.children[0];
+                return [child.getComponent('mesh', 0), child.getComponent('mesh', 1)];
+            },
+            created: () => create.mock.results.map(({value}) => value as MockMesh),
+            alive: () => create.mock.results.filter(({value}) => !value.isDestroyed).length,
+        };
+    }
+    const panel = (key: number, props = {}) =>
+        createElement('roundedRectangle', {key, width: 100, height: 50, ...props});
+
+    it('are freed when their nodes are unmounted', async () => {
+        const {renderer, render, alive} = await setup();
+        for (let i = 0; i < 3; i++) {
+            render(
+                panel(1, {borderSize: 2}),
+                createElement(
+                    'container',
+                    {key: 2},
+                    createElement('nineSlice', {width: 10, height: 10, borderSize: 2})
+                )
+            );
+            expect(alive()).toBe(3);
+            if (i < 2) {
+                render();
+                expect(alive()).toBe(0);
+            }
+        }
+        renderer.unmountRoot();
+        expect(alive()).toBe(0);
+    });
+
+    it('are freed when the UI component is destroyed', async () => {
+        const {renderer, render, owner, alive} = await setup();
+        class Ui extends ReactUiBase {
+            render() {
+                return null;
+            }
+        }
+        const ui = new Ui(mock<Prefab>());
+        ui.renderer = renderer;
+        render(panel(1, {borderSize: 2}));
+        ui.setContext(owner.setContext.mock.calls[0][0]);
+        expect(alive()).toBe(2);
+        ui.onDestroy();
+        expect(alive()).toBe(0);
+    });
+
+    it('are replaced when the resolution changes', async () => {
+        const {renderer, render, components, alive} = await setup();
+        try {
+            render(panel(1, {borderSize: 2, resolution: 4}));
+            const [fill, border] = components().map((component) => component.mesh);
+            render(panel(1, {borderSize: 2, resolution: 8}));
+            expect(fill.destroy).toHaveBeenCalledOnce();
+            expect(border.destroy).toHaveBeenCalledOnce();
+            expect(alive()).toBe(2);
+            expect(components().every(({mesh}) => !mesh.isDestroyed)).toBe(true);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('of a border are freed when it is removed', async () => {
+        const {renderer, render, components, alive} = await setup();
+        try {
+            for (let i = 0; i < 2; i++) {
+                render(panel(1, {borderSize: 2}));
+                expect(components()[1]).toMatchObject({active: true});
+                expect(components()[1].mesh.isDestroyed).toBe(false);
+                expect(alive()).toBe(2);
+                render(panel(1));
+                expect(components()[1]).toMatchObject({active: false, mesh: null});
+                expect(alive()).toBe(1);
+            }
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('are shared by equal panels until the last one is removed', async () => {
+        const {renderer, render, components, alive} = await setup();
+        try {
+            render(panel(1, {borderSize: 2}), panel(2, {borderSize: 2}));
+            expect(alive()).toBe(2);
+            const meshes = components(0).map(({mesh}) => mesh);
+            expect(components(1).map(({mesh}) => mesh)).toEqual(meshes);
+
+            render(panel(2, {borderSize: 2}));
+            expect(alive()).toBe(2);
+            expect(components().map(({mesh}) => mesh.isDestroyed)).toEqual([false, false]);
+            render();
+            expect(alive()).toBe(0);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('are not shared by panels that look different', async () => {
+        const {renderer, render, alive} = await setup();
+        try {
+            render(
+                panel(1, {borderSize: 2}),
+                panel(2, {borderSize: 3}),
+                panel(3, {borderSize: 2, roundTopLeft: false})
+            );
+            /* The border is around the fill, which is the same for the first two. */
+            expect(alive()).toBe(5);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it('are written into by a resized panel only if it is the only one', async () => {
+        const {renderer, render, components, created} = await setup();
+        try {
+            render(panel(1), panel(2));
+            const shared = components(0)[0].mesh;
+            render(panel(1, {width: 200}), panel(2));
+            expect(shared.update).toHaveBeenCalledOnce();
+            expect(components(1)[0].mesh).toBe(shared);
+            const count = created().length;
+            const own = components(0)[0].mesh;
+            expect(own).not.toBe(shared);
+
+            render(panel(1, {width: 300}), panel(2));
+            expect(components(0)[0].mesh).toBe(own);
+            expect(own.update).toHaveBeenCalledTimes(2);
+            expect(created()).toHaveLength(count);
+        } finally {
+            renderer.unmountRoot();
+        }
+    });
+
+    it.each(['roundedRectangle', 'nineSlice', 'mesh'])(
+        'never replace, change or free the mesh that the caller gives a %s',
+        async (tag) => {
+            const {renderer, owner, render, components, alive} = await setup();
+            const mesh = (owner.engine.meshes as any).create({vertexCount: 16}) as MockMesh;
+            const node = (props: object) =>
+                createElement(tag, {key: 1, height: 9, ...props});
+            render(node({width: 10, mesh}));
+            expect(components()[0].mesh).toBe(mesh);
+            render(node({width: 20, mesh}));
+            if (tag !== 'mesh') {
+                render(node({width: 30}));
+                expect(components()[0].mesh).not.toBe(mesh);
+                expect(alive()).toBe(2);
+                render(node({width: 40, mesh}));
+            }
+            expect(components()[0].mesh).toBe(mesh);
+            renderer.unmountRoot();
+            expect(alive()).toBe(1);
+            expect(mesh.update).not.toHaveBeenCalled();
+            expect(mesh.destroy).not.toHaveBeenCalled();
+        }
+    );
+
+    it('are shown again, and counted once, when an object is recreated', async () => {
+        const {renderer, render, layout, node, components, alive} = await setup();
+        render(panel(1, {borderSize: 2}));
+        const before = components();
+        const meshes = before.map(({mesh}) => mesh);
+        node().object.destroy();
+        layout();
+        expect(components()[0]).not.toBe(before[0]);
+        expect(components().map(({mesh}) => mesh)).toEqual(meshes);
+        expect(components()[0].mesh).toBe(meshes[0]);
+        expect(alive()).toBe(2);
+        renderer.unmountRoot();
+        expect(alive()).toBe(0);
     });
 });
 

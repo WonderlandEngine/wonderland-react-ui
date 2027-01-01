@@ -4,6 +4,8 @@ import {
     CollisionComponent,
     Component,
     Material,
+    Mesh,
+    MeshComponent,
     PhysXComponent,
     Shape,
     ProjectionType,
@@ -77,6 +79,7 @@ import {
     buildNineSliceProps,
     buildRoundedRectangleMeshProps,
 } from './helpers/mesh-helpers.js';
+import {MeshCache, type MeshEntry} from './helpers/mesh-cache.js';
 import {
     roundedRectangle,
     roundedRectangleOutline,
@@ -251,7 +254,13 @@ function applyNodeLayout(n: NodeWrapper, context: Context) {
         const m = child.getComponent('mesh') ?? child.addComponent('mesh', {} as any);
         m.material = n.props.material;
 
-        let mesh = m.mesh;
+        if (n.tag === 'mesh') {
+            if (n.props.mesh) m.mesh = n.props.mesh;
+            child.setPositionLocal(transforms.position);
+            if (transforms.scaling) child.setScalingLocal(transforms.scaling);
+            return;
+        }
+
         if (n.tag === 'roundedRectangle') {
             const p = buildRoundedRectangleMeshProps(
                 n.props,
@@ -259,86 +268,98 @@ function applyNodeLayout(n: NodeWrapper, context: Context) {
                 sh,
                 context.comp.scaling as [number, number]
             );
-            const props = (m as any).roundedRectangleProps ?? {};
-            const needsUpdate = !propsEqual(props, p);
-
-            const borderSize = (n.props.borderSize ?? 0) * context.comp.scaling[0];
-            if (needsUpdate) {
-                mesh = roundedRectangle(
+            const corners = {tl: p.tl, tr: p.tr, bl: p.bl, br: p.br};
+            setNodeMesh(n, context, 'fill', m, n.props.mesh, 'roundedRectangle', p, (old) =>
+                roundedRectangle(
                     context.comp.engine,
                     p.sw,
                     p.sh,
                     p.rounding,
                     p.resolution,
-                    {
-                        tl: p.tl,
-                        tr: p.tr,
-                        bl: p.bl,
-                        br: p.br,
-                    },
-                    mesh
-                );
-                (m as any).roundedRectangleProps = p;
-            }
+                    corners,
+                    old
+                )
+            );
 
-            const oldBorderSize = (m as any).borderSize ?? 0;
+            const borderSize = (n.props.borderSize ?? 0) * context.comp.scaling[0];
             const bm =
                 child.getComponent('mesh', 1) ?? child.addComponent('mesh', {} as any);
-            bm.active = borderSize != 0;
+            bm.active = borderSize !== 0;
             bm.material = n.props.borderMaterial;
-            if (needsUpdate || oldBorderSize != borderSize) {
-                if (borderSize != 0) {
-                    bm.mesh = roundedRectangleOutline(
+            if (borderSize !== 0) {
+                const bp = {...p, borderSize};
+                setNodeMesh(n, context, 'border', bm, null, 'outline', bp, (old) =>
+                    roundedRectangleOutline(
                         context.comp.engine,
                         p.sw,
                         p.sh,
                         p.rounding,
                         p.resolution,
                         borderSize,
-                        {
-                            tl: p.tl,
-                            tr: p.tr,
-                            bl: p.bl,
-                            br: p.br,
-                        },
-                        bm.mesh
-                    );
-                }
-                (m as any).borderSize = borderSize;
+                        corners,
+                        old
+                    )
+                );
+            } else if (n.meshes.border) {
+                bm.mesh = null;
+                releaseNodeMesh(n, context, 'border');
             }
-
-            child.setPositionLocal(transforms.position);
-            if (transforms.resetScaling) child.resetScaling();
-        } else if (n.tag === 'nineSlice') {
+        } else {
             const p = buildNineSliceProps(
                 n.props,
                 sw,
                 sh,
                 context.comp.scaling as [number, number]
             );
-            const props = (m as any).nineSliceProps ?? {};
-            const needsUpdate = !propsEqual(props, p);
-
-            if (needsUpdate) {
-                mesh = nineSlice(
+            setNodeMesh(n, context, 'fill', m, n.props.mesh, 'nineSlice', p, (old) =>
+                nineSlice(
                     context.comp.engine,
                     p.sw,
                     p.sh,
                     p.borderSize,
                     p.borderTextureSize,
-                    mesh
-                );
-                (m as any).nineSliceProps = p;
-            }
-
-            child.setPositionLocal(transforms.position);
-            if (transforms.resetScaling) child.resetScaling();
-        } else {
-            child.setPositionLocal(transforms.position);
-            if (transforms.scaling) child.setScalingLocal(transforms.scaling);
+                    old
+                )
+            );
         }
-        m.mesh = n.props.mesh ?? mesh;
+
+        child.setPositionLocal(transforms.position);
+        if (transforms.resetScaling) child.resetScaling();
     }
+}
+
+/**
+ * Show a generated mesh, or the caller's own if there is one. The caller's mesh never gets
+ * into the cache, which writes into and destroys its meshes.
+ */
+function setNodeMesh(
+    n: NodeWrapper,
+    context: Context,
+    slot: keyof NodeWrapper['meshes'],
+    component: MeshComponent,
+    ownMesh: Mesh | null | undefined,
+    type: string,
+    params: Record<string, number | boolean>,
+    create: (oldMesh: Mesh | null) => Mesh
+) {
+    if (ownMesh) {
+        component.mesh = ownMesh;
+        releaseNodeMesh(n, context, slot);
+        return;
+    }
+    const entry = context.meshes.update(n.meshes[slot], type, params, create);
+    n.meshes[slot] = entry;
+    /* Also when the entry is unchanged: the component may be new. */
+    component.mesh = entry.mesh;
+}
+
+function releaseNodeMesh(
+    n: NodeWrapper,
+    context: Context,
+    slot: keyof NodeWrapper['meshes']
+) {
+    context.meshes.release(n.meshes[slot]);
+    delete n.meshes[slot];
 }
 
 export function applyTextLayout(
@@ -866,6 +887,9 @@ export function destroyTreeForNode(child: NodeWrapper, ctx: Context) {
         child.object.destroy();
     }
     child.object = null;
+    /* Destroying the object doesn't destroy the meshes that it showed. */
+    releaseNodeMesh(child, ctx, 'fill');
+    releaseNodeMesh(child, ctx, 'border');
 
     child.ctx?.removeNodeWrapper(child);
 }
@@ -887,6 +911,8 @@ export class NodeWrapper {
     props: any = {};
     /** Optional runtime object produced by the renderer (e.g. scene object). */
     object: any | null = null;
+    /** Generated meshes that this node shows; they belong to the Context's `meshes`. */
+    meshes: {fill?: MeshEntry; border?: MeshEntry} = {};
     /** Parent wrapper in the tree, or null for the root. */
     parent: NodeWrapper | null = null;
     /** Ordered list of child wrappers. */
@@ -929,6 +955,8 @@ export class Context {
     config: Config;
     comp: any;
     wrappers: NodeWrapper[] = [];
+    /** Generated meshes of all nodes, shared between equal ones. */
+    meshes = new MeshCache();
     constructor(c: ReactComp, yoga: Yoga) {
         this.root = null;
         this.comp = c;
