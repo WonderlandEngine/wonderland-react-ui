@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report `onHover` for a touch that presses before it moves, and no longer report `onUnhover` without a preceding `onHover`.
 - Free the generated meshes of panels, images and 9-slices when they are unmounted, lose their border or change `resolution`. Equal ones now share a mesh, so don't modify the mesh of a UI object directly.
 - Reuse the cloned materials of unmounted components, because Wonderland Engine can't destroy materials, so that repeatedly opening and closing a UI no longer uses more memory. Components no longer clone a material that they don't use: `Panel` clones one for its border only if it has a `borderSize` or `borderColor`, and none if the material is passed as a prop.
+- Accept every React 18 version from 18.2.0 as a peer dependency. Requiring exactly 18.3.0 made npm refuse to install the library next to React 18.3.1.
 
 ### Change
 
