@@ -8,10 +8,11 @@ export function buildRoundedRectangleMeshProps(
     sh: number,
     compScaling: [number, number]
 ) {
+    const requestedRounding = (wrapperProps.rounding ?? 30) * compScaling[0];
     return {
         sw,
         sh,
-        rounding: (wrapperProps.rounding ?? 30) * compScaling[0],
+        rounding: Math.max(0, Math.min(requestedRounding, sw / 2, sh / 2)),
         resolution: wrapperProps.resolution ?? 4,
         tl: wrapperProps.roundTopLeft ?? true,
         tr: wrapperProps.roundTopRight ?? true,

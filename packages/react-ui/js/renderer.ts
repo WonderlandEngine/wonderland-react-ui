@@ -4,6 +4,8 @@ import {
     CollisionComponent,
     Component,
     Material,
+    Mesh,
+    MeshComponent,
     PhysXComponent,
     Shape,
     ProjectionType,
@@ -14,7 +16,7 @@ import {
 } from '@wonderlandengine/api';
 import {property} from '@wonderlandengine/api/decorators.js';
 import {mat4, vec3} from 'gl-matrix';
-import type {ReactNode} from 'react';
+import {type ReactNode} from 'react';
 import type {YogaNodeProps, ReactComp, TextProps} from './renderer-types.js';
 import {Object3D, TextComponent, TextWrapMode, Font} from '@wonderlandengine/api';
 
@@ -37,6 +39,7 @@ export type {
     MeshProps,
     NineSliceProps,
     ReactComp,
+    HostElements,
 } from './renderer-types.js';
 
 /* These are used by props */
@@ -76,6 +79,7 @@ import {
     buildNineSliceProps,
     buildRoundedRectangleMeshProps,
 } from './helpers/mesh-helpers.js';
+import {MeshCache, type MeshEntry} from './helpers/mesh-cache.js';
 import {
     roundedRectangle,
     roundedRectangleOutline,
@@ -95,6 +99,21 @@ import {
 export enum UISpace {
     World = 0,
     Screen = 1,
+}
+
+const MULTIPLE_ROOTS_MESSAGE =
+    'The renderer supports one root element; wrap multiple root siblings in a container.';
+
+/* Host config methods must not throw during React's commit (it corrupts the reconciler's
+ * state), so extra host roots are recorded here and reported once the commit finishes. */
+function setContainerRoot(ctx: Context, child: NodeWrapper, before?: NodeWrapper) {
+    if ((ctx.root && ctx.root !== child) || (before && before !== child)) {
+        ctx.extraRoots.add(child);
+        console.error(MULTIPLE_ROOTS_MESSAGE);
+        return;
+    }
+    ctx.root = child;
+    ctx.comp.needsUpdate = true;
 }
 
 export enum ScalingType {
@@ -160,11 +179,36 @@ export function computeTextDimensions(
     return {width: 0, height: 0};
 }
 
+/**
+ * Position the scene objects of a subtree from its Yoga layout and build their meshes.
+ *
+ * Only nodes that are dirty (props or tree position changed), whose object is missing or
+ * destroyed, or that Yoga reports a new layout for are updated, unless `force` is set (e.g.
+ * after a viewport change). The whole subtree is still visited, since a node deep in the
+ * tree can need an update below a clean parent.
+ */
 export function applyLayoutToSceneGraph(n: NodeWrapper, context: Context, force?: boolean) {
-    // replicate debug guard from original file (renderer.ts) if needed
-    if (!force && !n.dirty && !n.node.hasNewLayout()) return;
-    n.node.markLayoutSeen();
+    const update =
+        force || n.dirty || !n.object || n.object.isDestroyed || n.node.hasNewLayout();
+    if (update) {
+        n.node.markLayoutSeen();
+        applyNodeLayout(n, context);
+        n.dirty = false;
+    }
 
+    for (const c of n.children) {
+        applyLayoutToSceneGraph(c, context, force);
+        /* The parent object may have been recreated; children that were not updated
+         * themselves still need to be attached to it. Yoga reports a new layout for the
+         * root on every pass, so skip the (native) write when the parent is unchanged;
+         * the scene caches object wrappers, so an unchanged parent is the same instance. */
+        if (update && c.object && !c.object.isDestroyed && c.object.parent !== n.object) {
+            c.object.parent = n.object;
+        }
+    }
+}
+
+function applyNodeLayout(n: NodeWrapper, context: Context) {
     if (n.object?.isDestroyed) n.object = null;
     const o =
         n.object ??
@@ -210,7 +254,13 @@ export function applyLayoutToSceneGraph(n: NodeWrapper, context: Context, force?
         const m = child.getComponent('mesh') ?? child.addComponent('mesh', {} as any);
         m.material = n.props.material;
 
-        let mesh = m.mesh;
+        if (n.tag === 'mesh') {
+            if (n.props.mesh) m.mesh = n.props.mesh;
+            child.setPositionLocal(transforms.position);
+            if (transforms.scaling) child.setScalingLocal(transforms.scaling);
+            return;
+        }
+
         if (n.tag === 'roundedRectangle') {
             const p = buildRoundedRectangleMeshProps(
                 n.props,
@@ -218,94 +268,98 @@ export function applyLayoutToSceneGraph(n: NodeWrapper, context: Context, force?
                 sh,
                 context.comp.scaling as [number, number]
             );
-            const props = (m as any).roundedRectangleProps ?? {};
-            const needsUpdate = !propsEqual(props, p);
-
-            const borderSize = (n.props.borderSize ?? 0) * context.comp.scaling[0];
-            if (needsUpdate) {
-                mesh = roundedRectangle(
+            const corners = {tl: p.tl, tr: p.tr, bl: p.bl, br: p.br};
+            setNodeMesh(n, context, 'fill', m, n.props.mesh, 'roundedRectangle', p, (old) =>
+                roundedRectangle(
                     context.comp.engine,
                     p.sw,
                     p.sh,
                     p.rounding,
                     p.resolution,
-                    {
-                        tl: p.tl,
-                        tr: p.tr,
-                        bl: p.bl,
-                        br: p.br,
-                    },
-                    mesh
-                );
-                (m as any).roundedRectangleProps = p;
-            }
+                    corners,
+                    old
+                )
+            );
 
-            const oldBorderSize = (m as any).borderSize ?? 0;
-            const needsBorderMeshUpdate = oldBorderSize != borderSize;
+            const borderSize = (n.props.borderSize ?? 0) * context.comp.scaling[0];
             const bm =
                 child.getComponent('mesh', 1) ?? child.addComponent('mesh', {} as any);
-            bm.active = borderSize != 0;
+            bm.active = borderSize !== 0;
             bm.material = n.props.borderMaterial;
-            if (needsBorderMeshUpdate) {
-                if (borderSize != 0) {
-                    bm.mesh = roundedRectangleOutline(
+            if (borderSize !== 0) {
+                const bp = {...p, borderSize};
+                setNodeMesh(n, context, 'border', bm, null, 'outline', bp, (old) =>
+                    roundedRectangleOutline(
                         context.comp.engine,
                         p.sw,
                         p.sh,
                         p.rounding,
                         p.resolution,
                         borderSize,
-                        {
-                            tl: p.tl,
-                            tr: p.tr,
-                            bl: p.bl,
-                            br: p.br,
-                        },
-                        bm.mesh
-                    );
-                    (m as any).borderSize = borderSize;
-                }
+                        corners,
+                        old
+                    )
+                );
+            } else if (n.meshes.border) {
+                bm.mesh = null;
+                releaseNodeMesh(n, context, 'border');
             }
-
-            child.setPositionLocal(transforms.position);
-            if (transforms.resetScaling) child.resetScaling();
-        } else if (n.tag === 'nineSlice') {
+        } else {
             const p = buildNineSliceProps(
                 n.props,
                 sw,
                 sh,
                 context.comp.scaling as [number, number]
             );
-            const props = (m as any).nineSliceProps ?? {};
-            const needsUpdate = !propsEqual(props, p);
-
-            if (needsUpdate) {
-                mesh = nineSlice(
+            setNodeMesh(n, context, 'fill', m, n.props.mesh, 'nineSlice', p, (old) =>
+                nineSlice(
                     context.comp.engine,
                     p.sw,
                     p.sh,
                     p.borderSize,
                     p.borderTextureSize,
-                    mesh
-                );
-                (m as any).nineSliceProps = p;
-            }
-
-            child.setPositionLocal(transforms.position);
-            if (transforms.resetScaling) child.resetScaling();
-        } else {
-            child.setPositionLocal(transforms.position);
-            if (transforms.scaling) child.setScalingLocal(transforms.scaling);
+                    old
+                )
+            );
         }
-        m.mesh = n.props.mesh ?? mesh;
+
+        child.setPositionLocal(transforms.position);
+        if (transforms.resetScaling) child.resetScaling();
     }
+}
 
-    n.children?.forEach((c) => {
-        applyLayoutToSceneGraph(c, context, force);
-        if (c.object && !c.object.isDestroyed) {
-            c.object.parent = n.object;
-        }
-    });
+/**
+ * Show a generated mesh, or the caller's own if there is one. The caller's mesh never gets
+ * into the cache, which writes into and destroys its meshes.
+ */
+function setNodeMesh(
+    n: NodeWrapper,
+    context: Context,
+    slot: keyof NodeWrapper['meshes'],
+    component: MeshComponent,
+    ownMesh: Mesh | null | undefined,
+    type: string,
+    params: Record<string, number | boolean>,
+    create: (oldMesh: Mesh | null) => Mesh
+) {
+    if (ownMesh) {
+        component.mesh = ownMesh;
+        releaseNodeMesh(n, context, slot);
+        return;
+    }
+    const entry = context.meshes.update(n.meshes[slot], type, params, create);
+    n.meshes[slot] = entry;
+    /* Also when the entry is unchanged: the component may be new. */
+    component.mesh = entry.mesh;
+}
+
+function releaseNodeMesh(
+    n: NodeWrapper,
+    context: Context,
+    slot: keyof NodeWrapper['meshes']
+) {
+    context.meshes.release(n.meshes[slot]);
+    delete n.meshes[slot];
 }
 
 export function applyTextLayout(
@@ -324,28 +378,8 @@ export function applyTextLayout(
     } else {
         setPositionLeft(object, nodeWrapper, context.comp.scaling);
     }
-    const wrap = nodeWrapper.props.textWrap;
-    let textWrapMode = TextWrapMode.None;
-    if (wrap === 'soft') {
-        textWrapMode = TextWrapMode.Soft;
-    } else if (wrap === 'hard') {
-        textWrapMode = TextWrapMode.Hard;
-    } else if (wrap === 'clip') {
-        textWrapMode = TextWrapMode.Clip;
-    }
-
-    let textEffect = TextEffect.None;
-    switch (nodeWrapper.props.textEffect) {
-        case 'outline':
-            textEffect = TextEffect.Outline;
-            break;
-        case 'shadow':
-            textEffect = TextEffect.Shadow;
-            break;
-        default:
-            textEffect = TextEffect.None;
-            break;
-    }
+    const textWrapMode = getTextWrapMode(nodeWrapper.props.textWrap);
+    const textEffect = getTextEffect(nodeWrapper.props.textEffect);
     let textComponent = object.getComponent(TextComponent);
     if (!textComponent) {
         textComponent = object.addComponent(TextComponent, {
@@ -358,6 +392,12 @@ export function applyTextLayout(
             material: nodeWrapper.props.material ?? context.comp.textMaterial,
         });
     }
+    textComponent.text = nodeWrapper.props.text ?? '';
+    textComponent.alignment = alignment;
+    textComponent.wrapMode = textWrapMode;
+    textComponent.effect = textEffect;
+    textComponent.effectOffset = nodeWrapper.props.textEffectOffset ?? [0, 0];
+    textComponent.verticalAlignment = VerticalAlignment.Top;
     const scale =
         TEXT_BASE_SIZE *
         (nodeWrapper.props.fontSize ?? DEFAULT_FONT_SIZE) *
@@ -373,15 +413,40 @@ export function applyTextLayout(
     }
 }
 
+function getTextWrapMode(wrap: TextProps['textWrap']): TextWrapMode {
+    switch (wrap) {
+        case 'soft':
+            return TextWrapMode.Soft;
+        case 'hard':
+            return TextWrapMode.Hard;
+        case 'clip':
+            return TextWrapMode.Clip;
+        default:
+            return TextWrapMode.None;
+    }
+}
+
+function getTextEffect(effect: TextProps['textEffect']): TextEffect {
+    switch (effect) {
+        case 'outline':
+            return TextEffect.Outline;
+        case 'shadow':
+            return TextEffect.Shadow;
+        default:
+            return TextEffect.None;
+    }
+}
+
 export function applyToYogaNode(
     tag: string,
     node: YogaNode,
     props: any,
     wrapper: NodeWrapper,
-    ctx?: Context
+    ctx: Context | undefined = wrapper.ctx
 ) {
     if (tag === 'text3d') {
         const p = props as TextProps;
+        const previousProps = wrapper.props as TextProps;
         let t = wrapper.object?.getComponent(TextComponent)!;
         if (!t) {
             wrapper.props.text = p.text;
@@ -394,14 +459,35 @@ export function applyToYogaNode(
             applyLayoutToSceneGraph(wrapper, ctx!, true);
             t = wrapper.object?.getComponent(TextComponent)!;
         }
-        if (t.text !== p.text) {
-            t.text = p.text;
+        const nextText = p.text ?? '';
+        const nextWrapMode = getTextWrapMode(p.textWrap);
+        const nextEffect = getTextEffect(p.textEffect);
+        const nextMaterial = p.material ?? ctx?.comp.textMaterial;
+        if (t.text !== nextText) {
+            t.text = nextText;
+        }
+        if (t.wrapMode !== nextWrapMode) {
+            t.wrapMode = nextWrapMode;
+        }
+        if (t.effect !== nextEffect) {
+            t.effect = nextEffect;
+        }
+        if (t.material !== nextMaterial) {
+            t.material = nextMaterial;
+        }
+        if (
+            previousProps.text !== p.text ||
+            previousProps.fontSize !== p.fontSize ||
+            previousProps.textWrap !== p.textWrap ||
+            previousProps.material !== p.material
+        ) {
             node.markDirty();
         }
         node.setWidth(props.width);
         node.setHeight(props.height);
     } else {
-        if (ctx) {
+        /* Create the scene object eagerly; later changes are applied by the layout pass. */
+        if (ctx && (!wrapper.object || wrapper.object.isDestroyed)) {
             applyLayoutToSceneGraph(wrapper, ctx, true);
         }
         node.setWidth(props.width);
@@ -413,7 +499,7 @@ export function applyToYogaNode(
     if (wrapper.props.alignItems !== props.alignItems)
         node.setAlignItems(props.alignItems ?? Align.Stretch);
     if (wrapper.props.alignSelf !== props.alignSelf)
-        node.setAlignSelf(props.alignSelf ?? Align.FlexStart);
+        node.setAlignSelf(props.alignSelf ?? Align.Auto);
     if (wrapper.props.aspectRatio !== props.aspectRatio)
         node.setAspectRatio(props.aspectRatio);
 
@@ -465,7 +551,7 @@ export function applyToYogaNode(
     if (wrapper.props.minHeight !== props.minHeight) node.setMinHeight(props.minHeight);
     if (wrapper.props.minWidth !== props.minWidth) node.setMinWidth(props.minWidth);
     if (wrapper.props.overflow !== props.overflow)
-        node.setOverflow(props.overflow ?? Overflow.Hidden);
+        node.setOverflow(props.overflow ?? Overflow.Visible);
 
     if (wrapper.props.padding !== props.padding) node.setPadding(Edge.All, props.padding);
     if (wrapper.props.paddingTop !== props.paddingTop)
@@ -484,7 +570,27 @@ export function applyToYogaNode(
     if (wrapper.props.left !== props.left) node.setPosition(Edge.Left, props.left);
     if (wrapper.props.right !== props.right) node.setPosition(Edge.Right, props.right);
 
+    /* New props may change what the layout pass builds (material, mesh, color) without
+     * changing layout. */
+    if (props !== wrapper.props) wrapper.dirty = true;
     wrapper.props = {...props};
+}
+
+function insertLayoutChild(parent: NodeWrapper, child: NodeWrapper, before?: NodeWrapper) {
+    if (child === before) return;
+    if (child.parent) {
+        child.parent.node.removeChild(child.node);
+        child.parent.children.splice(child.parent.children.indexOf(child), 1);
+    }
+
+    const beforeIndex = before ? parent.children.indexOf(before) : -1;
+    const index = beforeIndex < 0 ? parent.children.length : beforeIndex;
+    parent.node.insertChild(child.node, index);
+    parent.children.splice(index, 0, child);
+    child.parent = parent;
+    /* Reattach the child's object to its new parent object in the next layout pass. */
+    child.dirty = true;
+    parent.ctx.comp.needsUpdate = true;
 }
 
 /**
@@ -548,6 +654,9 @@ const HostConfig: HostConfigType<
 
                         const ww = (width * ctx.comp.scaling[0]) / s;
                         t.wrapWidth = ww;
+                        /* Yoga may measure at widths it doesn't use without reporting a
+                         * new layout; let the layout pass restore the final wrap width. */
+                        w.dirty = true;
                         const bb = t.getBoundingBox();
                         const bbWidth = ((bb[2] - bb[0]) * s) / ctx.comp.scaling[0];
                         let bbHeight = ((bb[3] - bb[1]) * s) / ctx.comp.scaling[1];
@@ -583,8 +692,8 @@ const HostConfig: HostConfigType<
                             calculatedHeight = Math.min(bbHeight, height);
                         }
 
-                        node.setHeight(calculatedHeight);
-                        node.setWidth(calculatedWidth);
+                        /* Yoga uses the returned size; writing it into the node's style
+                         * would dirty the node again and pin its size for later passes. */
                         return {width: calculatedWidth, height: calculatedHeight};
                     } else {
                         return {width: width, height: height};
@@ -598,33 +707,16 @@ const HostConfig: HostConfigType<
     },
     appendInitialChild(parent: NodeWrapper, child?: NodeWrapper) {
         debug('appendInitialChild', child, parent);
-        if (!child) return;
-
-        applyToYogaNode(child.tag, child.node, child.props, child);
-        parent.node.insertChild(child.node, parent.node.getChildCount());
-
-        child.parent = parent;
-        parent.children!.push(child);
-
-        parent.ctx!.comp.needsUpdate = true;
+        if (child) insertLayoutChild(parent, child);
     },
     appendChild(parent: NodeWrapper, child?: NodeWrapper) {
         debug('appendChild', parent, child);
-        if (!child) return;
-
-        applyToYogaNode(child.tag, child.node, child.props, child);
-        parent.node.insertChild(child.node, parent.node.getChildCount());
-
-        child.parent = parent;
-        parent.children!.push(child);
-
-        parent.ctx!.comp.needsUpdate = true;
+        if (child) insertLayoutChild(parent, child);
     },
     appendChildToContainer(ctx: Context, child?: NodeWrapper) {
         debug('appendChildToContainer', ctx, child);
         if (!child) return;
-        ctx.root = child;
-        ctx.comp.needsUpdate = true;
+        setContainerRoot(ctx, child);
     },
     insertInContainerBefore(
         container: Context,
@@ -633,24 +725,11 @@ const HostConfig: HostConfigType<
     ) {
         debug('insertContainerBefore', container, child, beforeChild);
         if (!child) return;
-        // When inserting into the root container, set the root and mark for update
-        container.root = child;
-        container.comp.needsUpdate = true;
+        setContainerRoot(container, child, beforeChild);
     },
     insertBefore(parent: NodeWrapper, child: NodeWrapper | undefined, before: NodeWrapper) {
         debug('insertBefore', parent, child, before);
-        if (!child) return;
-
-        applyToYogaNode(child.tag, child.node, child.props, child);
-
-        const beforeIndex = parent.children.findIndex((childNode) => childNode === before);
-        const insertIndex = beforeIndex !== -1 ? beforeIndex : parent.children.length;
-        parent.node.insertChild(child.node, insertIndex);
-        parent.children.splice(insertIndex, 0, child);
-
-        child.parent = parent;
-
-        parent.ctx!.comp.needsUpdate = true;
+        if (child) insertLayoutChild(parent, child, before);
     },
     removeChild(parent: NodeWrapper, child?: NodeWrapper) {
         debug('removeChild', parent, child);
@@ -663,6 +742,7 @@ const HostConfig: HostConfigType<
         debug('removeChildFromContainer', ctx, child);
         if (!child) return;
         destroyTreeForNode(child, ctx);
+        ctx.comp.needsUpdate = true;
     },
     finalizeInitialChildren(
         instance: NodeWrapper,
@@ -690,9 +770,10 @@ const HostConfig: HostConfigType<
         internalHandle
     ) {
         debug('commitUpdate');
-        instance.props = nextProps;
         instance.dirty = true;
-        applyToYogaNode(instance.tag, instance.node, instance.props, instance);
+        /* Pass nextProps so applyToYogaNode can diff against the previous
+         * props still stored on the instance; it stores nextProps afterwards. */
+        applyToYogaNode(instance.tag, instance.node, nextProps, instance);
 
         instance.ctx!.comp.needsUpdate = true;
     },
@@ -724,7 +805,6 @@ const HostConfig: HostConfigType<
         debug('clearContainer', ctx);
         if (!ctx.root) return;
         destroyTreeForNode(ctx.root, ctx);
-        ctx.root = null;
     },
     getInstanceFromScope(scopeInstance: any) {
         debug('getInstanceFromScope', scopeInstance);
@@ -766,7 +846,8 @@ export interface Renderer {
     unmountRoot: () => void;
 
     /**
-     * Render a React element tree into the provided ReactComp context.
+     * Render or update a single root tree owned by the provided ReactComp.
+     * Unmount before using this renderer with a different ReactComp.
      *
      * @param element - The React element or tree to render.
      * @param reactComp - The ReactComp instance that provides engine context.
@@ -786,6 +867,9 @@ export interface Renderer {
  * @param ctx - The Context that owns this wrapper (used for cleanup).
  */
 export function destroyTreeForNode(child: NodeWrapper, ctx: Context) {
+    if (ctx.root === child) ctx.root = null;
+    ctx.extraRoots.delete(child);
+
     const childCount = child.children.length ?? 0;
     for (let c = childCount - 1; c >= 0; --c) {
         destroyTreeForNode(child.children[c], ctx);
@@ -803,6 +887,9 @@ export function destroyTreeForNode(child: NodeWrapper, ctx: Context) {
         child.object.destroy();
     }
     child.object = null;
+    /* Destroying the object doesn't destroy the meshes that it showed. */
+    releaseNodeMesh(child, ctx, 'fill');
+    releaseNodeMesh(child, ctx, 'border');
 
     child.ctx?.removeNodeWrapper(child);
 }
@@ -824,6 +911,8 @@ export class NodeWrapper {
     props: any = {};
     /** Optional runtime object produced by the renderer (e.g. scene object). */
     object: any | null = null;
+    /** Generated meshes that this node shows; they belong to the Context's `meshes`. */
+    meshes: {fill?: MeshEntry; border?: MeshEntry} = {};
     /** Parent wrapper in the tree, or null for the root. */
     parent: NodeWrapper | null = null;
     /** Ordered list of child wrappers. */
@@ -832,6 +921,8 @@ export class NodeWrapper {
     ctx: Context;
     /** Hover state for mouse/pointer handling (internal two-slot boolean). */
     hovering = [false, false];
+    /** Input sources (cursors or pointer ids) whose pointer-down has not yet been released. */
+    pressedBy = new Set<unknown>();
     /** Dirty flag indicating that layout/props need to be re-applied. */
     dirty = true;
 
@@ -859,9 +950,13 @@ export class NodeWrapper {
  */
 export class Context {
     root: NodeWrapper | null;
+    /** Host roots committed beside `root`; they are not laid out. */
+    extraRoots = new Set<NodeWrapper>();
     config: Config;
     comp: any;
     wrappers: NodeWrapper[] = [];
+    /** Generated meshes of all nodes, shared between equal ones. */
+    meshes = new MeshCache();
     constructor(c: ReactComp, yoga: Yoga) {
         this.root = null;
         this.comp = c;
@@ -918,19 +1013,14 @@ export class Context {
     computeUIBounds(): {minX: number; maxX: number; minY: number; maxY: number} {
         if (!this.root) return {minX: 0, maxX: 0, minY: 0, maxY: 0};
 
-        const rootLeft = this.root.node.getComputedLeft();
-        const rootTop = this.root.node.getComputedTop();
-        const rootWidth = this.root.node.getComputedWidth();
-        const rootHeight = this.root.node.getComputedHeight();
+        let minX = Infinity,
+            maxX = -Infinity,
+            minY = Infinity,
+            maxY = -Infinity;
 
-        let minX = rootLeft,
-            maxX = rootLeft + rootWidth,
-            minY = rootTop,
-            maxY = rootTop + rootHeight;
-
-        const traverse = (node: NodeWrapper) => {
-            const left = node.node.getComputedLeft();
-            const top = node.node.getComputedTop();
+        const traverse = (node: NodeWrapper, parentX: number, parentY: number) => {
+            const left = parentX + node.node.getComputedLeft();
+            const top = parentY + node.node.getComputedTop();
             const width = node.node.getComputedWidth();
             const height = node.node.getComputedHeight();
 
@@ -950,10 +1040,10 @@ export class Context {
             minY = Math.min(minY, top);
             maxY = Math.max(maxY, top + height);
 
-            node.children.forEach(traverse);
+            node.children.forEach((child) => traverse(child, left, top));
         };
 
-        traverse(this.root);
+        traverse(this.root, 0, 0);
         return {minX, maxX, minY, maxY};
     }
 }
@@ -1025,6 +1115,7 @@ export abstract class ReactUiBase extends Component implements ReactComp {
     }
 
     private _colliderObject?: Object3D;
+    private _destroyed = false;
 
     static onRegister(engine: WonderlandEngine) {
         engine.registerComponent(CursorTarget);
@@ -1076,10 +1167,21 @@ export abstract class ReactUiBase extends Component implements ReactComp {
     }
 
     updateLayout() {
-        if (!this.ctx?.root) return;
+        if (!this.ctx?.root) {
+            this.needsUpdate = false;
+            return;
+        }
 
         debug('updateLayout', this.width, this.height);
-        this.ctx.wrappers.forEach((w) => applyToYogaNode(w.tag, w.node, w.props, w));
+        /* Yoga measures text through its scene object, so recreate missing or destroyed
+         * objects before calculating layout; nodes with healthy objects are left alone. */
+        for (const w of this.ctx.wrappers) {
+            if (!w.object || w.object.isDestroyed) {
+                w.object = null;
+                applyToYogaNode(w.tag, w.node, w.props, w);
+                w.dirty = true;
+            }
+        }
         this.ctx.root.node.calculateLayout(
             this.width ?? 100,
             this.height ?? 100,
@@ -1087,6 +1189,7 @@ export abstract class ReactUiBase extends Component implements ReactComp {
         );
 
         applyLayoutToSceneGraph(this.ctx.root, this.ctx!, this.viewportChanged);
+        this.viewportChanged = false;
 
         if (this.space === UISpace.World && this._colliderObject) {
             const bounds = this.ctx.computeUIBounds();
@@ -1143,12 +1246,15 @@ export abstract class ReactUiBase extends Component implements ReactComp {
         this.onUp = (e: any) => reconcilerInstance.batchedUpdates(onUp, e);
         const onDown = this.onDown;
         this.onDown = (e: any) => reconcilerInstance.batchedUpdates(onDown, e);
+        const onLeave = this.onLeave;
+        this.onLeave = (e: any) => reconcilerInstance.batchedUpdates(onLeave, e);
 
         this.callbacks = {
             click: this.onPointerClick.bind(this),
             pointermove: this.onPointerMove.bind(this),
             pointerdown: this.onPointerDown.bind(this),
             pointerup: this.onPointerUp.bind(this),
+            pointercancel: this.onPointerCancel.bind(this),
         };
     }
 
@@ -1163,7 +1269,9 @@ export abstract class ReactUiBase extends Component implements ReactComp {
             /* Calculate size of the UI */
             this._onViewportResize();
         }
-        this.renderer = await initializeRenderer();
+        const renderer = await initializeRenderer();
+        if (this._destroyed) return;
+        this.renderer = renderer;
         this.renderer.render(this.render(), this);
     }
 
@@ -1224,16 +1332,25 @@ export abstract class ReactUiBase extends Component implements ReactComp {
             target.onUp.add(
                 (_, c, e) => {
                     const [x, y] = this.getCursorPosition(c as Cursor);
-                    this.onUp({x, y, e: e!});
+                    this.onUp({x, y, e: e!, source: c});
                 },
                 {id: 'onUp'}
             );
             target.onDown.add(
                 (_, c, e) => {
                     const [x, y] = this.getCursorPosition(c as Cursor);
-                    this.onDown({x, y, e: e!});
+                    this.onDown({x, y, e: e!, source: c});
                 },
                 {id: 'onDown'}
+            );
+            /* The cursor only reports releases over a collider, so a press that leaves
+             * the UI would never be released */
+            target.onUnhover.add(
+                (_, c, e) => {
+                    const [x, y] = this.getCursorPosition(c as Cursor);
+                    this.onLeave({x, y, e, source: c});
+                },
+                {id: 'onUnhover'}
             );
 
             const extents = this.object.getScalingWorld(new Float32Array(3));
@@ -1280,26 +1397,30 @@ export abstract class ReactUiBase extends Component implements ReactComp {
             target.onMove.remove('onMove');
             target.onUp.remove('onUp');
             target.onDown.remove('onDown');
+            target.onUnhover.remove('onUnhover');
         } else {
             this.engine.onResize.remove(this._onViewportResize);
-            if (!this._viewComponent) return;
-            const canvas = this.engine.canvas!;
+            const canvas = this.engine.canvas;
 
             for (const [k, v] of Object.entries(this.callbacks)) {
-                canvas.removeEventListener(k, v);
+                canvas.removeEventListener(k, v, {capture: true});
             }
         }
     }
 
     override onDestroy(): void {
+        this._destroyed = true;
         this.renderer?.unmountRoot();
+        this.renderer = undefined;
+        this.ctx = null;
     }
 
     forEachElementUnderneath(
         node: NodeWrapper | null,
         x: number,
         y: number,
-        callback: (node: NodeWrapper) => boolean
+        callback: (node: NodeWrapper, inside: boolean) => boolean,
+        visitOutside = false
     ): NodeWrapper | null {
         if (node === null) return null;
 
@@ -1310,31 +1431,64 @@ export abstract class ReactUiBase extends Component implements ReactComp {
 
         const inside = !(x > l + w || x < l || y > t + h || y < t);
         let target = null;
-        if (inside) {
-            node.hovering![this.curGen] = true;
-            if (callback(node)) target = node;
+        if (inside || visitOutside) {
+            if (callback(node, inside)) target = node;
         }
 
         for (let n of node.children!) {
-            target = this.forEachElementUnderneath(n, x - l, y - t, callback) ?? target;
+            target =
+                this.forEachElementUnderneath(n, x - l, y - t, callback, visitOutside) ??
+                target;
         }
 
         return target;
     }
 
-    emitEvent(eventName: string, x: number, y: number, e: Event): NodeWrapper | null {
-        if (!this.ctx?.root) return null;
-        const target = this.forEachElementUnderneath(this.ctx.root, x, y, (w) => {
-            const event = w?.props[eventName];
-            if (event !== undefined) {
-                event({x, y, e});
-                return true;
-            }
-            return false;
-        });
+    emitEvent(
+        eventName: string,
+        x: number,
+        y: number,
+        e: Event,
+        source: unknown = DEFAULT_INPUT_SOURCE
+    ): NodeWrapper | null {
+        const root = this.ctx?.root;
+        if (!root) return null;
+        const press = eventName === 'onDown';
+        const release = eventName === 'onUp';
+        const move = eventName === 'onMove';
+        const target = this.forEachElementUnderneath(
+            root,
+            x,
+            y,
+            (w, inside) => {
+                if (this.ctx?.root !== root) return false;
+                if (release && !inside && !w.pressedBy.has(source)) return false;
+                /* Only moves change hover; updateHoverState() reports it afterwards. A press
+                 * that marked nodes as hovered would cause an onUnhover without onHover. */
+                if (move) {
+                    w.hovering[this.curGen] = true;
+                }
+                /* Nodes that only handle onUp also need to hear about a cancelled press. */
+                const pressed = press && w.props.onUp !== undefined;
+                if (pressed || (press && w.props.onDown !== undefined)) {
+                    w.pressedBy.add(source);
+                }
+                if (release) {
+                    w.pressedBy.delete(source);
+                }
+                const event = w.props[eventName];
+                if (event !== undefined) {
+                    event({x, y, e});
+                    return true;
+                }
+                return pressed;
+            },
+            release
+        );
+        if (this.ctx?.root !== root) return null;
         if (DEBUG_EVENTS) {
             debug(eventName, `{${x}, ${y}}`, target);
-            this.ctx!.printTree();
+            this.ctx.printTree();
         }
         return target;
     }
@@ -1344,19 +1498,20 @@ export abstract class ReactUiBase extends Component implements ReactComp {
     onPointerMove(e: PointerEvent) {
         /* Don't care about secondary pointers */
         if (!e.isPrimary) return null;
-        const x = this._dpiAdjust(e.clientX);
-        const y = this._dpiAdjust(e.clientY);
-        this.onMove({x, y, e});
+        this.onMove(this._screenPointerEvent(e));
     }
 
     onMove = ({x, y, e}: {x: number; y: number; e: any}) => {
-        if (!this.ctx) return null;
+        const ctx = this.ctx;
+        const root = ctx?.root;
+        if (!root) return null;
 
         const cur = (this.curGen = this.curGen ^ 0x1);
         /* Clear hovering flag */
-        this.ctx.wrappers.forEach((w) => (w.hovering![cur] = false));
+        ctx.wrappers.forEach((w) => (w.hovering![cur] = false));
         const target = this.emitEvent('onMove', x, y, e);
-        this.updateHoverState(x, y, e, target!);
+        if (this.ctx?.root !== root) return null;
+        this.updateHoverState(x, y, e, target);
     };
 
     updateHoverState(x: number, y: number, e: PointerEvent, node?: NodeWrapper | null) {
@@ -1384,38 +1539,70 @@ export abstract class ReactUiBase extends Component implements ReactComp {
         return t;
     };
 
-    onDown = (e: {x: number; y: number; e: EventTypes}) => {
-        const t = this.emitEvent('onDown', e.x, e.y, e.e);
+    onDown = (e: {x: number; y: number; e: EventTypes; source?: unknown}) => {
+        const t = this.emitEvent('onDown', e.x, e.y, e.e, e.source);
         return t;
     };
 
-    onUp = (e: {x: number; y: number; e: EventTypes}) => {
-        const t = this.emitEvent('onUp', e.x, e.y, e.e);
+    onUp = (e: {x: number; y: number; e: EventTypes; source?: unknown}) => {
+        const t = this.emitEvent('onUp', e.x, e.y, e.e, e.source);
         return t;
+    };
+
+    /**
+     * Called when an input source leaves the UI: clears hover state and releases
+     * every node that source still holds pressed.
+     */
+    onLeave = (e: {x: number; y: number; e?: EventTypes; source?: unknown}) => {
+        const ctx = this.ctx;
+        if (!ctx?.root) return;
+        const source = e.source ?? DEFAULT_INPUT_SOURCE;
+
+        const cur = (this.curGen = this.curGen ^ 0x1);
+        ctx.wrappers.forEach((w) => (w.hovering![cur] = false));
+        this.updateHoverState(e.x, e.y, e.e as PointerEvent, null);
+
+        ctx.wrappers.forEach((w) => {
+            if (this.ctx !== ctx || !w.pressedBy.delete(source)) return;
+            w.props.onUp?.({x: e.x, y: e.y, e: e.e});
+        });
     };
 
     onPointerClick(e: PointerEvent) {
-        const x = this._dpiAdjust(e.clientX);
-        const y = this._dpiAdjust(e.clientY);
-        this.onClick({x, y, e});
+        this.onClick(this._screenPointerEvent(e));
     }
 
     /** 'pointerdown' event listener */
     onPointerDown(e: PointerEvent): NodeWrapper | null {
         /* Don't care about secondary pointers or non-left clicks */
         if (!e.isPrimary || e.button !== 0) return null;
-        const x = this._dpiAdjust(e.clientX);
-        const y = this._dpiAdjust(e.clientY);
-        return this.onDown({x, y, e});
+        const target = this.onDown(this._screenPointerEvent(e));
+        /* Keep receiving the release when the pointer leaves the canvas while pressed */
+        if (target) {
+            const canvas = this.engine.canvas;
+            try {
+                canvas.setPointerCapture?.(e.pointerId);
+            } catch {
+                /* The pointer may already be gone (e.g. synthetic events) */
+            }
+        }
+        return target;
     }
 
     /** 'pointerup' event listener */
     onPointerUp(e: PointerEvent): NodeWrapper | null {
         /* Don't care about secondary pointers or non-left clicks */
         if (!e.isPrimary || e.button !== 0) return null;
-        const x = this._dpiAdjust(e.clientX);
-        const y = this._dpiAdjust(e.clientY);
-        return this.onUp({x, y, e});
+        return this.onUp(this._screenPointerEvent(e));
+    }
+
+    /**
+     * 'pointercancel' event listener. The event's position is meaningless (often 0, 0), so
+     * release what is pressed instead of hit-testing it.
+     */
+    onPointerCancel(e: PointerEvent): void {
+        if (!e.isPrimary) return;
+        this.onLeave(this._screenPointerEvent(e));
     }
 
     renderCallback() {
@@ -1425,6 +1612,15 @@ export abstract class ReactUiBase extends Component implements ReactComp {
 
     private _dpiAdjust(value: number) {
         return value * this.pixelSizeAdjustment * this.dpr;
+    }
+
+    private _screenPointerEvent(e: PointerEvent) {
+        const {left, top} = this.engine.canvas.getBoundingClientRect();
+        return {
+            x: this._dpiAdjust(e.clientX - left),
+            y: this._dpiAdjust(e.clientY - top),
+            e,
+        };
     }
 
     private _usePhysx(): boolean {
@@ -1444,15 +1640,12 @@ export abstract class ReactUiBase extends Component implements ReactComp {
  */
 let yoga: Yoga | null = null;
 
+/** Press source used when an event does not identify its cursor or pointer. */
+const DEFAULT_INPUT_SOURCE = Symbol('defaultInputSource');
+
 let yogaInitializationPromise: Promise<void> | null = null;
 
-type yogaRenderer = {
-    rootContainer: Reconciler.OpaqueRoot;
-    unmountRoot(): void;
-    render(element: ReactNode, reactComp: ReactComp, callback?: () => void): void;
-};
-
-export async function initializeRenderer() {
+export async function initializeRenderer(): Promise<Renderer> {
     if (!yoga) {
         if (!yogaInitializationPromise) {
             yogaInitializationPromise = loadYoga().then((loadedYoga) => {
@@ -1462,37 +1655,52 @@ export async function initializeRenderer() {
 
         await yogaInitializationPromise;
     }
-    return {
+    let context: Context | null = null;
+    const renderer: Renderer = {
         rootContainer: null,
         unmountRoot() {
-            reconcilerInstance.updateContainer(null, this.rootContainer);
-        },
-        render(element: ReactNode, reactComp: ReactComp, callback?: () => void) {
-            const container = reconcilerInstance.createContainer(
-                new Context(reactComp, yoga!),
-                0,
-                null,
-                false,
-                null,
-                'root',
-                (e: Error) => console.error(e),
-                null
-            );
-            this.rootContainer = container;
-            reactComp.setContext(container.containerInfo);
-
-            const parentComponent = null;
-            reconcilerInstance.updateContainer(
-                element,
-                container,
-                parentComponent,
-                reactComp.renderCallback.bind(reactComp)
-            );
-            reconcilerInstance.injectIntoDevTools({
-                bundleType: 0,
-                version: '0.2.1',
-                rendererPackageName: 'wonderlandengine/react-ui',
+            if (!context) return;
+            const previousContext = context;
+            const container = this.rootContainer;
+            context = null;
+            this.rootContainer = null;
+            reconcilerInstance.updateContainer(null, container, null, () => {
+                previousContext.config.free();
             });
         },
+        render(element: ReactNode, reactComp: ReactComp, callback?: () => void) {
+            if (context && context.comp !== reactComp) {
+                throw new Error(
+                    'Unmount the renderer before rendering into another ReactComp.'
+                );
+            }
+            if (!context) {
+                context = new Context(reactComp, yoga!);
+                this.rootContainer = reconcilerInstance.createContainer(
+                    context,
+                    0,
+                    null,
+                    false,
+                    null,
+                    'root',
+                    (e: Error) => console.error(e),
+                    null
+                );
+                reactComp.setContext(context);
+                reconcilerInstance.injectIntoDevTools({
+                    bundleType: 0,
+                    version: '0.2.1',
+                    rendererPackageName: 'wonderlandengine/react-ui',
+                });
+            }
+            reconcilerInstance.updateContainer(element, this.rootContainer, null, () => {
+                reactComp.renderCallback();
+                callback?.();
+            });
+            if (context.extraRoots.size > 0) {
+                throw new Error(MULTIPLE_ROOTS_MESSAGE);
+            }
+        },
     };
+    return renderer;
 }

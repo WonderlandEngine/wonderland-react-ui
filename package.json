@@ -16,14 +16,26 @@
         "build-all": "npm run build -w @wonderlandengine/react-ui && npm run build:examples",
         "build:dev": "npm run build:dev -w @wonderlandengine/react-ui && npm run update-reactui",
         "build-all:dev": "npm run build:dev -w @wonderlandengine/react-ui && npm run update-reactui && npm run build:examples",
-        "build:examples": "npm run build:wl -w examples*",
-        "update-reactui": "npm run update-reactui -w examples*"
+        "build:examples": "npm --prefix examples/demo run build:wl",
+        "update-reactui": "npm --prefix examples/demo run update-reactui",
+        "test:unit": "npm run test:unit -w @wonderlandengine/react-ui",
+        "test:types": "npm run test:types -w @wonderlandengine/react-ui",
+        "test:e2e": "playwright test",
+        "test:e2e:update": "playwright test --update-snapshots"
     },
     "devDependencies": {
+        "@playwright/test": "^1.66.1",
+        "@wonderlandengine/api": "^1.6.1",
+        "@wonderlandengine/components": "^1.2.6",
         "@wonderlandengine/prettier-config": "^1.0.0",
         "esbuild": "^0.25.5",
+        "http-server": "^14.1.1",
         "prettier": "^3.6.2",
         "typescript": "^5.8.3"
     },
-    "prettier": "@wonderlandengine/prettier-config"
+    "prettier": "@wonderlandengine/prettier-config",
+    "allowScripts": {
+        "esbuild": true,
+        "fsevents": false
+    }
 }

@@ -1,5 +1,5 @@
 import {Object3D} from '@wonderlandengine/api';
-import React, {forwardRef, PropsWithChildren, useContext, useMemo} from 'react';
+import React, {forwardRef, PropsWithChildren, useContext} from 'react';
 import type {TextProps, Color} from '../renderer-types.js';
 import {childrenToFlatString, parseColor} from '../utils.js';
 import {
@@ -8,6 +8,7 @@ import {
     FlatMaterial,
     TextMaterial,
 } from './component-types.js';
+import {useMaterialClone} from './use-material-clone.js';
 
 const tempColor = new Float32Array(4);
 /**
@@ -50,7 +51,8 @@ export const Text = forwardRef<
 >((props, ref) => {
     const context = useContext(MaterialContext);
     const theme = useContext(ThemeContext);
-    const mat = props.material ?? useMemo(() => context.textMaterial?.clone(), []);
+    const clonedMaterial = useMaterialClone(context.textMaterial, !props.material);
+    const mat = props.material ?? clonedMaterial;
     if (mat) {
         (mat as unknown as TextMaterial).setColor(
             parseColor(

@@ -23,12 +23,16 @@ jobs:
               run: |
                   npm ci --workspaces --fund=false --no-audit
                   # Install dependencies for example workspace to make WL happy.
-                  cd examples/example_worldspace
+                  cd examples/demo
                   npm ci --fund=false --no-audit
             - name: Build @wonderlandengine/react-ui Package
               run: npm run build
+            - name: Create the component index
+              # The Editor regenerates js/index.js (gitignored) on every package run; if the
+              # file is missing it copies a template that the Docker image doesn't ship.
+              run: touch examples/demo/js/index.js
             - name: Build Worldspace Example Project
-              run: /usr/local/bin/entrypoint.sh WonderlandEditor --windowless --package --project examples/example_worldspace/ReactUi.wlp --output ./public/
+              run: /usr/local/bin/entrypoint.sh WonderlandEditor --windowless --package --project examples/demo/ReactUi_worldspace.wlp --output ./public/
               env:
                   WLE_CREDENTIALS: ${{ secrets.WLE_CREDENTIALS }}
             - name: Gzip
@@ -37,10 +41,38 @@ jobs:
               uses: actions/upload-pages-artifact@v4
               with:
                   path: ./public
-    deploy-pages:
+    test-worldspace:
         needs: package
         runs-on: ubuntu-latest
-        if: ${{ format('refs/heads/{0}', github.event.repository.default_branch) == github.ref }}
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+            - run: npm ci
+            - uses: actions/download-artifact@v4
+              with:
+                  name: github-pages
+            - name: Extract packaged Wonderland example
+              run: mkdir public && tar -xf artifact.tar -C public
+            - run: npx playwright install --with-deps --only-shell chromium
+            - run: npm run test:e2e
+              env:
+                  WLE_DEPLOY_DIR: public
+            - name: Upload Playwright failure traces
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: playwright-results
+                  path: test-results/
+    deploy-pages:
+        needs: test-worldspace
+        runs-on: ubuntu-latest
+        # Forks usually don't have GitHub Pages enabled, so only deploy from the upstream repo.
+        if: ${{ !github.event.repository.fork && format('refs/heads/{0}', github.event.repository.default_branch) == github.ref }}
         steps:
             - name: Deploy to GitHub Pages
               uses: actions/deploy-pages@v4

@@ -1,7 +1,7 @@
-import {Font, Material, Object3D, Texture} from '@wonderlandengine/api';
-import React, {createContext} from 'react';
+import {Material, Texture} from '@wonderlandengine/api';
+import {createContext} from 'react';
 
-import type {YogaNodeProps, Color} from '../renderer-types.js';
+import type {Color} from '../renderer-types.js';
 
 export interface FlatMaterial {
     flatTexture: Texture;
@@ -36,12 +36,3 @@ export const ThemeContext = createContext(
         };
     }
 );
-
-declare global {
-    namespace JSX {
-        interface IntrinsicElements {
-            container: React.PropsWithChildren<YogaNodeProps> &
-                React.RefAttributes<Object3D>;
-        }
-    }
-}

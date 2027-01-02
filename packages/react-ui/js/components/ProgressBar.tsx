@@ -1,6 +1,6 @@
 import {Object3D, Material} from '@wonderlandengine/api';
 import React, {forwardRef} from 'react';
-import {FlexDirection, Align, PositionType} from '../renderer.js';
+import {FlexDirection, Align, Display, PositionType} from '../renderer.js';
 import type {YogaNodeProps, Color} from '../renderer-types.js';
 import {Container} from './Container.js';
 import {Panel} from './Panel.js';
@@ -81,8 +81,9 @@ export const ProgressBar = forwardRef<
 
             <Panel
                 width={`${100 * value}%`}
-                minWidth={rounding * 2}
+                minWidth={0}
                 height="100%"
+                display={value === 0 ? Display.None : undefined}
                 material={props.fgMaterial}
                 backgroundColor={props.fgColor}
                 alignItems={Align.Center}

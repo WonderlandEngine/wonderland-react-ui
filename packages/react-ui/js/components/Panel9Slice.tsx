@@ -1,6 +1,8 @@
 import {Object3D, Texture} from '@wonderlandengine/api';
-import React, {forwardRef, useContext, useMemo} from 'react';
+import React, {forwardRef, useContext} from 'react';
 import {MaterialContext, FlatMaterial} from './component-types.js';
+import {useMaterialClone} from './use-material-clone.js';
+import {warnMissingMaterial} from './warn.js';
 import {PanelProps} from './Panel.js';
 
 /**
@@ -40,8 +42,10 @@ export const Panel9Slice = forwardRef<
     >
 >((props, ref) => {
     const context = useContext(MaterialContext);
-    const mat = useMemo(() => context.panelMaterialTextured?.clone(), []);
+    const mat = useMaterialClone(context.panelMaterialTextured, !props.material);
     if (mat && props.texture) (mat as unknown as FlatMaterial).flatTexture = props.texture;
+    if (!props.material && !mat)
+        warnMissingMaterial('Panel9Slice', 'panelMaterialTextured');
     return React.createElement(
         'nineSlice',
         {...props, material: props.material ?? mat, ref: ref},

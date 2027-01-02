@@ -1,7 +1,9 @@
 import {Material, Object3D} from '@wonderlandengine/api';
-import React, {forwardRef, useContext, useMemo} from 'react';
+import React, {forwardRef, useContext} from 'react';
 import {parseColor} from '../utils.js';
 import {MaterialContext, FlatMaterial} from './component-types.js';
+import {useMaterialClone} from './use-material-clone.js';
+import {warnMissingMaterial} from './warn.js';
 import {YogaNodeProps, Color} from '../renderer-types.js';
 
 const tempColor = new Float32Array(4);
@@ -49,16 +51,24 @@ export interface PanelProps extends YogaNodeProps {
 export const Panel = forwardRef<Object3D, React.PropsWithChildren<PanelProps>>(
     (props, ref) => {
         const context = useContext(MaterialContext);
-        const mat = useMemo(() => context.panelMaterial?.clone(), []);
+        const mat = useMaterialClone(context.panelMaterial, !props.material);
         mat &&
             (mat as unknown as FlatMaterial).setColor(
                 parseColor(props.backgroundColor ?? 'fff', tempColor)
             );
-        const bmat = useMemo(() => context.panelMaterial?.clone(), []);
+        const needsBorder = Boolean(props.borderSize) || props.borderColor !== undefined;
+        const bmat = useMaterialClone(
+            context.panelMaterial,
+            needsBorder && !props.borderMaterial
+        );
         bmat &&
             (bmat as unknown as FlatMaterial).setColor(
                 parseColor(props.borderColor ?? 'fff', tempColor)
             );
+        /* The border is drawn on its own, so a border-only panel is still visible. */
+        const hasFill = props.material ?? mat;
+        const hasBorder = (props.borderSize ?? 0) !== 0 && (props.borderMaterial ?? bmat);
+        if (!hasFill && !hasBorder) warnMissingMaterial('Panel', 'panelMaterial');
 
         return React.createElement(
             'roundedRectangle',

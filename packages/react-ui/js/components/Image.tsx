@@ -1,7 +1,8 @@
 import {Object3D, Texture} from '@wonderlandengine/api';
-import React, {forwardRef, useContext, useMemo} from 'react';
+import React, {forwardRef, useContext, useLayoutEffect} from 'react';
 import {MaterialContext, FlatMaterial} from './component-types.js';
 import {Panel, PanelProps} from './Panel.js';
+import {useMaterialClone} from './use-material-clone.js';
 
 /**
  * An Image component that renders a textured panel with an image source.
@@ -30,12 +31,38 @@ export const Image = forwardRef<
     React.PropsWithChildren<{src: string | Texture} & PanelProps>
 >((props, ref) => {
     const context = useContext(MaterialContext);
-    const mat = props.material ?? useMemo(() => context.panelMaterialTextured?.clone(), []);
-    const texture =
-        typeof props.src === 'string'
-            ? useMemo(() => mat!.engine.textures.load(props.src as string), [props.src])
-            : Promise.resolve(props.src);
-    texture.then((t) => ((mat as unknown as FlatMaterial).flatTexture = t));
+    const clonedMaterial = useMaterialClone(context.panelMaterialTextured, !props.material);
+    const mat = props.material ?? clonedMaterial;
+
+    useLayoutEffect(() => {
+        if (!mat) {
+            throw new Error(
+                'Image requires a textured material from props or MaterialContext.'
+            );
+        }
+
+        let cancelled = false;
+        const texture =
+            typeof props.src === 'string'
+                ? mat.engine.textures.load(props.src)
+                : Promise.resolve(props.src);
+        texture.then(
+            (loadedTexture) => {
+                if (!cancelled) {
+                    (mat as unknown as FlatMaterial).flatTexture = loadedTexture;
+                }
+            },
+            (error: unknown) => {
+                if (!cancelled) {
+                    console.error(`Failed to load image texture "${props.src}".`, error);
+                }
+            }
+        );
+
+        return () => {
+            cancelled = true;
+        };
+    }, [mat, props.src]);
 
     return (
         <Panel {...props} material={mat} ref={ref}>

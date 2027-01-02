@@ -176,11 +176,9 @@ export function roundedRectangleOutline(
 ): Mesh {
     const vertexCount = 2 * 4 * (resolution + 1);
 
-    let mesh = oldMesh;
-    if (oldMesh && oldMesh.vertexCount != vertexCount) {
-        throw new Error(
-            'InvalidArgument: incorrect vertex count, needs ' + vertexCount.toString()
-        );
+    let mesh = null;
+    if (oldMesh && oldMesh.vertexCount == vertexCount) {
+        mesh = oldMesh;
     }
 
     if (!mesh) {

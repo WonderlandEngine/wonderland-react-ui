@@ -6,6 +6,8 @@
 
 # Package build
 **/dist/
+/test-results/
+/playwright-report/
 
 # Local editor data
 **/.editor/
@@ -24,3 +26,6 @@
 **/.vscode/
 **/.autosave/
 **/.github/instructions
+
+# Component index the Editor regenerates when packaging the demo projects
+examples/demo/js/index.js

@@ -18,7 +18,7 @@ import type {
     ViewComponent,
     WonderlandEngine,
 } from '@wonderlandengine/api';
-import type {ReactNode} from 'react';
+import type {PropsWithChildren, ReactNode, RefAttributes} from 'react';
 
 export type ValueType = number | 'auto' | `${number}%`;
 export type ValueTypeNoAuto = number | `${number}%`;
@@ -120,6 +120,8 @@ export interface RoundedRectangleProps extends YogaNodeProps {
     rounding?: number;
     /* Rounding resolution */
     resolution?: number;
+    /* Width of the border in pixel-like units; no border when 0 */
+    borderSize?: number;
     roundTopLeft?: boolean;
     roundTopRight?: boolean;
     roundBottomLeft?: boolean;
@@ -149,3 +151,30 @@ export type ReactComp = Component & {
     updateLayout(): void;
     render(): ReactNode;
 };
+
+/**
+ * The renderer's host elements and their props, for JSX: `<container>`, `<mesh>`,
+ * `<roundedRectangle>`, `<nineSlice>` and `<text3d>` (SVG already uses `text`). A ref on a
+ * host element receives its `Object3D`.
+ */
+export interface HostElements {
+    container: PropsWithChildren<YogaNodeProps> & RefAttributes<Object3D>;
+    mesh: PropsWithChildren<MeshProps> & RefAttributes<Object3D>;
+    roundedRectangle: PropsWithChildren<RoundedRectangleProps> & RefAttributes<Object3D>;
+    nineSlice: PropsWithChildren<NineSliceProps> & RefAttributes<Object3D>;
+    text3d: TextProps & RefAttributes<Object3D>;
+}
+
+/* The automatic JSX runtime (`jsx: react-jsx`) reads React.JSX; the classic runtime and
+ * @types/react before 18.2.8 read the global JSX namespace. */
+declare module 'react' {
+    namespace JSX {
+        interface IntrinsicElements extends HostElements {}
+    }
+}
+
+declare global {
+    namespace JSX {
+        interface IntrinsicElements extends HostElements {}
+    }
+}

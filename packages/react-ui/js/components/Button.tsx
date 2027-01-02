@@ -91,10 +91,22 @@ export const Button = forwardRef<
     return (
         <Panel
             {...propsMerged}
-            onHover={() => setHovered(true)}
-            onUnhover={() => setHovered(false)}
-            onDown={() => setActive(true)}
-            onUp={() => setActive(false)}
+            onHover={(e) => {
+                setHovered(true);
+                props.onHover?.(e);
+            }}
+            onUnhover={(e) => {
+                setHovered(false);
+                props.onUnhover?.(e);
+            }}
+            onDown={(e) => {
+                setActive(true);
+                props.onDown?.(e);
+            }}
+            onUp={(e) => {
+                setActive(false);
+                props.onUp?.(e);
+            }}
             ref={ref}
         >
             {props.children}

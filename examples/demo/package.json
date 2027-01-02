@@ -1,0 +1,36 @@
+{
+    "name": "wonderland-react-ui-demo",
+    "version": "1.0.0",
+    "description": "Example to demo Wonderland React UI.",
+    "main": "entries/worldspace/index.js",
+    "type": "module",
+    "module": "entries/worldspace/index.js",
+    "scripts": {
+        "bootstrap": "npm install --workspaces=false",
+        "build:wl": "npm run build:wl:worldspace && npm run build:wl:screenspace && npm run build:wl:orthographic_worldspace && npm run build:wl:orthographic_screenspace && npm run build:wl:worldspace_physx",
+        "build:wl:worldspace": "wonderland-editor --package --windowless --project ReactUi_worldspace.wlp --output deploy/worldspace",
+        "build:wl:screenspace": "wonderland-editor --package --windowless --project ReactUi_screenspace.wlp --output deploy/screenspace",
+        "build:wl:orthographic_worldspace": "wonderland-editor --package --windowless --project ReactUi_orthographic_worldspace.wlp --output deploy/orthographic_worldspace",
+        "build:wl:orthographic_screenspace": "wonderland-editor --package --windowless --project ReactUi_orthographic_screenspace.wlp --output deploy/orthographic_screenspace",
+        "build:wl:worldspace_physx": "wonderland-editor --package --windowless --project ReactUi_worldspace_physx.wlp --output deploy/worldspace_physx",
+        "update-reactui": "npm update @wonderlandengine/react-ui --workspaces=false"
+    },
+    "keywords": [
+        "wonderland-engine"
+    ],
+    "dependencies": {
+        "@types/react-reconciler": "0.28.0",
+        "@wonderlandengine/api": ">=1.6.0 <1.7.0",
+        "@wonderlandengine/components": "^1.2.6",
+        "@wonderlandengine/prettier-config": "^1.0.0",
+        "@wonderlandengine/react-ui": "file:../../packages/react-ui",
+        "gl-matrix": "^3.4.3"
+    },
+    "overrides": {
+        "@wonderlandengine/api": "$@wonderlandengine/api"
+    },
+    "devDependencies": {
+        "@wonderlandengine/cli": "^0.1.5",
+        "@wonderlandengine/mcp-plugin": "^1.2.1"
+    }
+}
